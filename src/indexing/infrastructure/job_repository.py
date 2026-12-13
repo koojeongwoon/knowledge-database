@@ -8,6 +8,7 @@ class IndexingJobRepository:
 
     def __init__(self, db_manager):
         self.db_manager = db_manager
+        self._initialized = False
 
     def _get_owner_id(self) -> str:
         from src.core.config import current_user_config
@@ -18,7 +19,9 @@ class IndexingJobRepository:
     def initialize(self) -> None:
         from src.core.database.migrations import run_database_migrations
 
-        run_database_migrations(self.db_manager)
+        if not self._initialized:
+            run_database_migrations(self.db_manager)
+            self._initialized = True
 
     def enqueue(self, file_paths: List[str]) -> None:
         if not file_paths:

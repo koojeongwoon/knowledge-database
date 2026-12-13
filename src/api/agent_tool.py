@@ -467,8 +467,11 @@ def retry_wiki_indexing(limit: int = 100, force: bool = True) -> Dict[str, Any]:
     if limit < 1 or limit > 1000:
         raise InvalidArgumentException("limit은 1 이상 1000 이하여야 합니다.")
 
-    from src.indexing.infrastructure.job_repository import IndexingJobRepository
+    return create_indexing_retry_handler().retry(limit, force)
 
+
+def create_indexing_retry_handler() -> IndexingRetryApiHandler:
+    from src.indexing.infrastructure.job_repository import IndexingJobRepository
     from src.settings.service import UserSettingsService
 
     return IndexingRetryApiHandler(
@@ -477,4 +480,4 @@ def retry_wiki_indexing(limit: int = 100, force: bool = True) -> Dict[str, Any]:
         settings_factory=UserSettingsService,
         run_indexing=run_wiki_indexing,
         config_context=current_user_config,
-    ).retry(limit, force)
+    )
