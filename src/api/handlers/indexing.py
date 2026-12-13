@@ -49,7 +49,12 @@ class IndexingRetryApiHandler:
 
     def retry(self, limit: int, force: bool) -> Dict[str, Any]:
         database = self.database_factory()
-        repository = self.repository_factory(database)
+        try:
+            return self.process_batch(self.repository_factory(database), limit, force)
+        finally:
+            database.close()
+
+    def process_batch(self, repository, limit: int, force: bool) -> Dict[str, Any]:
         try:
             jobs = repository.claim(limit=limit, force=force)
             if not jobs:
@@ -104,5 +109,3 @@ class IndexingRetryApiHandler:
             }
         except Exception as exc:
             raise WikiBaseException(f"인덱싱 재시도 중 오류 발생: {exc}") from exc
-        finally:
-            database.close()
