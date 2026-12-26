@@ -1103,6 +1103,23 @@ def _add_iam_user_service_access_inbox(cur) -> None:
     """)
 
 
+def _index_graph_lookup(cur) -> None:
+    cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_documents_graph_title_idx
+        ON knowledge_documents (LOWER(title)) WHERE chunk_index = 0;
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_documents_graph_path_idx
+        ON knowledge_documents USING gin (LOWER(file_path) gin_trgm_ops)
+        WHERE chunk_index = 0;
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_edges_source_path_idx
+        ON knowledge_edges (source_path);
+    """)
+
+
 def _create_document_library(cur) -> None:
     cur.execute("ALTER TABLE knowledge_indexing_jobs ADD COLUMN IF NOT EXISTS claim_token uuid")
     cur.execute("""
@@ -1248,6 +1265,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(29, "add_iam_user_service_access_inbox", _add_iam_user_service_access_inbox),
     Migration(30, "create_document_library", _create_document_library),
     Migration(31, "upgrade_baseline_management", _upgrade_baseline_management),
+    Migration(32, "index_graph_lookup", _index_graph_lookup),
 )
 
 

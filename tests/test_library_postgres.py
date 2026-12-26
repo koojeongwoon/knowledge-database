@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from pgvector.psycopg import register_vector
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -45,6 +46,7 @@ class Database(PostgresDatabaseManager):
         if self.conn is None:
             self.conn = psycopg.connect(URL, autocommit=True)
             self.conn.execute(f"SET search_path TO {self.schema}, public")
+            register_vector(self.conn)
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +56,7 @@ def database():
     with psycopg.connect(URL, autocommit=True) as con:
         con.execute("CREATE EXTENSION IF NOT EXISTS vector")
         con.execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+        con.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         con.execute(f"CREATE SCHEMA {schema}")
         try:
             db = Database()
@@ -830,7 +833,8 @@ def test_upgrade_v29_preserves_originals_and_isolates_implicit_public_data(datab
                         reports.append(cur.fetchall())
                 assert reports[0] == [(29,)]
                 assert reports[1] == [(4, 1, 1, 1, 3)]
-            assert run_database_migrations(db) == [30, 31]
+            assert run_database_migrations(db, [m for m in MIGRATIONS if m.version <= 31]) == [30, 31]
+            assert run_database_migrations(db) == [32]
             assert run_database_migrations(db) == []
             with db.cursor() as cur:
                 cur.execute("SELECT file_path FROM knowledge_live_documents WHERE explicitly_public")

@@ -1,15 +1,17 @@
 import atexit
 import logging
 import uuid
-from contextlib import contextmanager
 from threading import Lock
-from typing import Any, Generator
-
-import psycopg
+from time import monotonic
+from select import select
+from contextlib import contextmanager
+from typing import Generator, Any
+from psycopg import OperationalError
+from psycopg.pq import ConnStatus, TransactionStatus
 from pgvector.psycopg import register_vector
 from psycopg_pool import ConnectionPool
 
-from src.core.config import DATABASE_URL, DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS
+from src.core.config import DATABASE_URL, DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS, settings
 from src.core.database.base import BaseDatabaseManager
 
 logger = logging.getLogger("database_pool")
@@ -18,6 +20,30 @@ logger = logging.getLogger("database_pool")
 _connection_pool = None
 _pool_lock = Lock()
 _VECTOR_REGISTERED_ATTR = "_knowledge_vector_registered"
+_LAST_PROBE_ATTR = "_knowledge_last_network_probe"
+
+
+def _check_connection(conn) -> None:
+    """Check idle protocol state on every borrow; bound redundant network probes."""
+    if conn.closed:
+        raise OperationalError("Database connection is closed")
+    pgconn = conn.pgconn
+    # Readability can indicate an idle backend's FATAL reply/EOF. Never let the
+    # recent-probe window suppress a full check in that case: one consume_input()
+    # alone may only buffer the FATAL packet without observing the following EOF.
+    read_ready = bool(select([conn.fileno()], [], [], 0)[0])
+    # libpq consumes available input without sending a query. Parse it before
+    # reusing an idle connection so EOF, FATAL replies and pending results fail closed.
+    pgconn.consume_input()
+    if (pgconn.is_busy() or pgconn.status != ConnStatus.OK
+            or pgconn.transaction_status != TransactionStatus.IDLE
+            or pgconn.get_result() is not None):
+        raise OperationalError("Database connection is not idle and healthy")
+    last_probe = getattr(conn, _LAST_PROBE_ATTR, None)
+    if (read_ready or last_probe is None
+            or monotonic() - last_probe >= settings.db_pool_check_interval_seconds):
+        ConnectionPool.check_connection(conn)
+        setattr(conn, _LAST_PROBE_ATTR, monotonic())
 
 
 def _configure_connection(conn) -> None:
@@ -43,7 +69,10 @@ def get_connection_pool() -> ConnectionPool:
                 conninfo=DATABASE_URL,
                 min_size=DB_MIN_CONNECTIONS,
                 max_size=DB_MAX_CONNECTIONS,
-                timeout=3.0,
+                timeout=settings.db_pool_timeout_seconds,
+                max_waiting=settings.db_pool_max_waiting,
+                kwargs={"connect_timeout": settings.db_connect_timeout_seconds},
+                check=_check_connection,
                 configure=_configure_connection,
                 open=True,
             )
@@ -53,58 +82,41 @@ def get_connection_pool() -> ConnectionPool:
 
 
 class PostgresDatabaseManager(BaseDatabaseManager):
+    schema_cache_key = DATABASE_URL
+
     def __init__(self):
         self.conn = None
         self._from_pool = False
 
-    def _is_connection_alive(self, conn) -> bool:
-        """
-        [Connection Test Query (SELECT 1) 구현]
-        커넥션이 물리적으로 연결이 끊겼거나 방화벽에 의해 죽었는지 검증합니다.
-        """
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-            return True
-        except Exception:
-            return False
-
     def connect(self):
         if not self.conn or self.conn.closed:
+            self.close()
             try:
-                pool = get_connection_pool()
-                # 1. 커넥션 풀에서 커넥션 획득 (내장 대기 시간 3초 활용)
-                self.conn = pool.getconn()
+                self.conn = get_connection_pool().getconn()
                 self._from_pool = True
-                
-                # 2. 대여받은 커넥션 생존 검증 (Test-On-Borrow)
-                if not self._is_connection_alive(self.conn):
-                    logger.warning("Borrowed connection was dead. Evicting and creating a new one.")
-                    pool.putconn(self.conn)
-                    self.conn = pool.getconn()
-                
-                # 물리 커넥션당 최초 1회만 pgvector 데이터 타입 등록
                 _configure_connection(self.conn)
             except Exception as e:
-                logger.error(f"Failed to lease connection from pool ({e}). Falling back to direct connection.")
-                # 풀 에러 발생 시 최후의 보루로 다이렉트 단일 연결로 폴백
-                self.conn = psycopg.connect(DATABASE_URL)
-                self._from_pool = False
-                _configure_connection(self.conn)
+                from src.api.exceptions import DatabaseException
+                if self.conn is not None:
+                    self.conn.close()
+                    self.close()
+                logger.warning("Database connection unavailable (%s)", type(e).__name__)
+                raise DatabaseException("Database connection unavailable") from e
 
     def close(self):
-        if self.conn and not self.conn.closed:
-            if self._from_pool:
-                try:
-                    pool = get_connection_pool()
-                    # 풀에 다시 커넥션 반납
-                    pool.putconn(self.conn)
-                except Exception as e:
-                    logger.error(f"Failed to return connection to pool ({e}). Closing physically.")
+        if self.conn is not None:
+            try:
+                if self._from_pool:
+                    # Closed connections must also be returned to release their slot.
+                    get_connection_pool().putconn(self.conn)
+                else:
                     self.conn.close()
-            else:
+            except Exception:
+                logger.warning("Failed to return database connection; closing it")
                 self.conn.close()
-            self.conn = None
+            finally:
+                self.conn = None
+                self._from_pool = False
 
     @contextmanager
     def cursor(self) -> Generator[Any, None, None]:
