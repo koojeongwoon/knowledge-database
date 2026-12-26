@@ -1,5 +1,8 @@
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict
+from uuid import UUID
+
+from src.baselines.integrity import release_info, verify_snapshot
 
 from src.api.exceptions import InvalidArgumentException
 
@@ -36,12 +39,27 @@ class BaselineApiHandler:
         finally:
             database.close()
 
-    def search(self, owner: str, database: Any, query: str, release_id: str, limit: int) -> str:
+    def search(self, query: str, release_id: str, limit: int) -> str:
+        owner, database, service = self.context_factory()
         try:
-            results = self.searcher_factory(database, self.embedding_factory(), owner).search(query, release_id, limit)
+            try:
+                release = release_info(database, owner, UUID(release_id))
+            except (FileNotFoundError, ValueError):
+                raise InvalidArgumentException("이 기준본을 찾을 수 없습니다.") from None
+            if release["status"] != "confirmed":
+                raise InvalidArgumentException("이 기준본은 사용이 종료되었습니다.")
+            verify_snapshot(database, owner, service.storage, release)
+            try:
+                provider = self.embedding_factory()
+            except Exception:
+                provider = None
+            searcher = self.searcher_factory(database, provider, owner)
+            results = searcher.search(query, release_id, limit)
+            warning = ("의미 검색을 사용할 수 없어 이 기준본의 단어 일치 결과만 표시합니다.\n"
+                       if getattr(searcher, "keyword_only", False) is True else "")
             if not results:
-                return "지정한 기준본에서 관련 문서를 찾지 못했습니다. 일반 지식으로 자동 전환하지 않았습니다."
-            return self.formatter(results)
+                return warning + "지정한 기준본에서 관련 문서를 찾지 못했습니다. 일반 지식으로 자동 전환하지 않았습니다."
+            return warning + self.formatter(results)
         except ValueError as exc:
             raise InvalidArgumentException(str(exc)) from exc
         finally:

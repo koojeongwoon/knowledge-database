@@ -5,33 +5,50 @@ from typing import Dict, Any, List
 import yaml
 
 
+FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE)
+
+
+def split_metadata(text: str) -> tuple[dict, str]:
+    """Losslessly split the body. Never edit a document with a broken YAML header."""
+    match = FRONTMATTER.match(text)
+    if not match:
+        if re.match(r"\A---[ \t]*\r?\n(?:\s*#[^\n]*\n)*\s*[\w.-]+[ \t]*:", text):
+            raise ValueError("문서의 YAML 머리말을 닫는 --- 줄을 확인해 주세요.")
+        return {}, text
+    try:
+        metadata = yaml.safe_load(match[1]) if match[1].strip() else {}
+        if not isinstance(metadata, dict) or not all(isinstance(k, str) for k in metadata):
+            raise ValueError
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError("문서의 YAML 머리말을 먼저 확인해 주세요.") from exc
+    return metadata, text[match.end():]
+
+
 def parse_markdown_content(content: str, file_path_for_log: str = None) -> Dict[str, Any]:
     """
     마크다운 텍스트 콘텐츠를 받아 YAML Frontmatter와 본문(body), 그리고 전체 파일의 SHA-256 해시를 리턴합니다.
     """
     content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
     
-    pattern = re.compile(r'^---\s*\n(.*?)\n---\s*\n', re.DOTALL)
-    match = pattern.match(content)
-    
-    frontmatter = {}
-    body = content
-    
-    if match:
-        yaml_content = match.group(1)
-        try:
-            frontmatter = yaml.safe_load(yaml_content) or {}
-        except Exception as e:
-            file_info = f" in {file_path_for_log}" if file_path_for_log else ""
-            print(f"Warning: Failed to parse YAML frontmatter{file_info}. Error: {e}")
-        
-        body = content[match.end():]
+    try:
+        frontmatter, body = split_metadata(content)
+    except ValueError:
+        # Preserve legacy readable documents without exposing malformed metadata.
+        match = FRONTMATTER.match(content)
+        frontmatter, body = {}, content[match.end():] if match else content
         
     return {
         "frontmatter": frontmatter,
         "body": body.strip(),
         "content_hash": content_hash
     }
+
+def comparable_hash(body: str) -> str | None:
+    """Ignore a generated heading and whitespace, preserving meaningful signs and numbers."""
+    text = re.sub(r"\A\s*# [^\n]*(?:\n|\Z)", "", body)
+    plain = " ".join(text.casefold().split())
+    return hashlib.sha256(plain.encode()).hexdigest() if plain else None
+
 
 def extract_wiki_links(body: str) -> List[str]:
     """

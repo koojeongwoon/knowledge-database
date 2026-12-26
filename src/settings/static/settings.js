@@ -29,9 +29,4 @@ async function loadSettings() {
     message(error.message, true);
   }
 }
-byId("logout-button").addEventListener("click", async () => {
-  const response = await fetch("/logout", { method: "POST" });
-  const result = await response.json();
-  location.assign(result.logout_url || "/logged-out");
-});
 loadSettings();

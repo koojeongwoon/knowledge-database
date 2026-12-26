@@ -33,6 +33,19 @@ class SettingsWebTests(unittest.TestCase):
     def authenticate(self, session_id="opaque-session"):
         self.client.cookies.set("knowledge_session", session_id)
 
+    def test_cookie_requests_are_same_origin_and_keys_use_configured_host(self):
+        self.client.cookies.set("knowledge_session", "test")
+        result = self.client.post("/api/library/note",json={},headers={"Origin":"https://other.invalid"})
+        self.assertEqual(result.status_code,403)
+        self.store.resolve.assert_not_awaited()
+        with patch.dict(os.environ, {"MCP_PUBLIC_HOST":"tools.example.test"}):
+            page = self.client.get("/settings/keys")
+        self.assertEqual(page.status_code,200)
+        self.assertIn("https://tools.example.test/mcp",page.text)
+        self.assertNotIn("{{mcp_endpoint}}",page.text)
+        self.assertIn("게이트웨이 위임 토큰", page.text)
+        self.assertIn("웹 API", page.text)
+
     def test_public_routes_are_available_without_redirecting_root(self):
         root = self.client.get("/")
         self.assertEqual(root.status_code, 200)
@@ -157,7 +170,10 @@ class SettingsWebTests(unittest.TestCase):
         response = self.client.get("/dashboard")
         self.assertEqual(response.status_code, 200)
         self.assertIn("LLM-Wiki 대시보드", response.text)
-        self.assertIn("새 키 발급", response.text)
+        self.assertIn("빠른 기록", response.text)
+        self.assertIn("내 지식 검색", response.text)
+        self.assertNotIn("새 키 발급", response.text)
+        self.assertIn("새 키 발급", self.client.get("/settings/keys").text)
 
     def test_documents_page_is_protected_and_serves_local_assets(self):
         unauthenticated = self.client.get("/documents", follow_redirects=False)
@@ -188,7 +204,7 @@ class SettingsWebTests(unittest.TestCase):
         response = self.client.get("/learning")
         self.assertEqual(response.status_code, 200)
         self.assertIn("학습 현황", response.text)
-        self.assertIn("실제 이해도의 정답이 아닙니다", response.text)
+        self.assertIn("두 평가 모두 실제 이해도와 다를 수 있습니다", response.text)
         self.assertEqual(self.client.get("/settings/assets/learning.js").status_code, 200)
         self.assertEqual(self.client.get("/settings/assets/learning.css").status_code, 200)
 
@@ -298,11 +314,44 @@ class SettingsWebTests(unittest.TestCase):
         self.store.begin_login.assert_not_called()
 
     def test_logout_buttons_follow_authorization_server_logout_url(self):
-        for asset_name in ("dashboard.js", "documents.js", "inbox.js", "settings.js"):
+        shared = self.client.get("/settings/assets/shell.js")
+        self.assertIn("result.logout_url", shared.text)
+        for asset_name in ("dashboard.js", "documents.js", "inbox.js", "settings.js", "keys.js"):
             asset = self.client.get(f"/settings/assets/{asset_name}")
             self.assertEqual(asset.status_code, 200)
-            self.assertIn("result.logout_url", asset.text)
-            self.assertNotIn('location.replace("/login")});', asset.text)
+            self.assertNotIn('fetch("/logout"', asset.text)
+
+    def test_every_page_uses_the_same_menu_and_accessible_active_section(self):
+        import re
+        from src.settings.web_pages import PAGES, SECTIONS
+        from src.settings.web_dispatcher import is_web_path
+        routes = [p.replace("{search_id}", "event-1") for p in PAGES]
+        for path in routes:
+            self.assertEqual(self.client.get(path,follow_redirects=False).status_code,302,path)
+        self.authenticate()
+        for path in routes:
+            self.assertTrue(is_web_path(path))
+            result = self.client.get(path)
+            self.assertEqual(result.status_code,200,path)
+            html = result.text
+            self.assertEqual(html.count('<nav '),1,path)
+            self.assertEqual(html.count('id="logout-button"'),1)
+            self.assertIn('aria-controls="menu"',html)
+            self.assertIn('id="main"',html)
+            menu = html.split('<nav aria-label="전체 메뉴">')[1].split("</nav>")[0]
+            self.assertEqual(re.findall(r'href="([^"]+)"', menu),[p for p,_,_ in SECTIONS],path)
+            self.assertEqual(menu.count('aria-current="page"'),1)
+            self.assertIn(f'href="/{path.split("/")[1]}" aria-current="page"',menu)
+            self.assertNotIn("feedback-links.js",html)
+            for url in re.findall(r'(?:href|src)="(/settings/assets/[^"]+)"',html):
+                self.assertEqual(self.client.get(url).status_code,200,url)
+
+    def test_library_routes_need_auth_and_are_not_forwarded_to_mcp(self):
+        from src.settings.web_dispatcher import is_web_path
+        for page in ["/api/library/home","/api/library/search","/api/library/review",
+                     "/api/library/study","/api/library/baselines","/api/library/backup"]:
+            self.assertTrue(is_web_path(page))
+            self.assertEqual(self.client.get(page).status_code,401)
 
     def test_settings_api_requires_authorization(self):
         response = self.client.get("/api/settings")

@@ -21,7 +21,7 @@ from src.retrieval.infrastructure.repository import RetrievalRepository
 from src.retrieval.infrastructure.reranker import CrossEncoderReranker
 
 
-def create_wiki_searcher(db_manager, embedding_service) -> WikiSearcher:
+def create_wiki_searcher(db_manager, embedding_service, *, owner_only=False) -> WikiSearcher:
     policy = RetrievalPolicy(
         similarity_threshold=SIMILARITY_THRESHOLD,
         lexical_rank_threshold=LEXICAL_RANK_THRESHOLD,
@@ -37,7 +37,7 @@ def create_wiki_searcher(db_manager, embedding_service) -> WikiSearcher:
     )
     reranker = CrossEncoderReranker(RERANKER_MODEL) if RERANKER_ENABLED else NoOpReranker()
     return WikiSearcher(
-        repository=RetrievalRepository(db_manager),
+        repository=RetrievalRepository(db_manager, owner_only=True) if owner_only else RetrievalRepository(db_manager),
         embedding_service=embedding_service,
         policy=policy,
         reranker=reranker,

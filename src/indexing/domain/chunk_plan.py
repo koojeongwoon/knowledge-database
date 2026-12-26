@@ -65,7 +65,7 @@ def plan_document_chunks(
                 file_path=file_path,
                 chunk_index=chunk_index,
                 doc_type=doc_type,
-                title=chunk_title,
+                title=chunk_title[:256],
                 description=description,
                 tags=list(tags),
                 content=content,

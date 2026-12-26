@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
@@ -34,7 +35,7 @@ class FileIndexingExecutor:
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             futures = tuple(
-                executor.submit(self._execute_one, path, is_new, process_file)
+                executor.submit(copy_context().run, self._execute_one, path, is_new, process_file)
                 for path, is_new in targets
             )
             results = tuple(future.result() for future in as_completed(futures))

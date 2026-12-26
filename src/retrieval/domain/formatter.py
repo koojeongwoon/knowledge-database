@@ -22,14 +22,23 @@ def format_retrieved_documents(docs: List[Dict[str, Any]]) -> str:
                 f"RRF Score: {doc.get('rrf_score', 0.0):.4f}\n"
             )
 
+        version = ""
+        if doc.get("retrieval_kind") == "baseline":
+            version = (f"Release: {doc.get('release_id')}\n"
+                       f"Manifest SHA-256: {doc.get('manifest_sha256')}\n"
+                       f"Source SHA-256: {doc.get('sha256')}\n"
+                       f"Chunk: {doc.get('chunk_index')}\n")
+        appearances = (f"Previous Retrieval Count: {doc['citation_count']}\n"
+                       if "citation_count" in doc and doc.get("retrieval_kind") != "baseline" else "")
         doc_str = (
             f"<document>\n"
             f"File: {doc['file_path']}\n"
             f"Title: {doc['title']}\n"
             f"Type: {doc['doc_type']}\n"
+            f"{version}"
             f"{image_path_str}"
             f"{score_str}"
-            f"Citation Count: {doc.get('citation_count', 0) + 1}\n"
+            f"{appearances}"
             f"Tags: {', '.join(doc['tags']) if doc['tags'] else 'None'}\n"
             f"Content:\n{doc['content']}\n"
             f"</document>"

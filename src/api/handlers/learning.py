@@ -83,7 +83,7 @@ class LearningCandidateCommitHandler:
         service = self.service_factory()
         normalized_id = normalized_uuid(candidate_id, "candidate_id")
         claimed = False
-        write_succeeded = False
+        finalized = False
         try:
             candidate = service.repository.claim_approved_knowledge_candidate(owner_id, normalized_id)
             if candidate["status"] == "committed":
@@ -103,18 +103,24 @@ class LearningCandidateCommitHandler:
                 topic_name=candidate.get("topic_name"),
                 topic_update_text=candidate.get("topic_update_text"),
                 visibility="private",
+                client_request_id=f"candidate:{normalized_id}",
+                **({"learning_context":{
+                    "candidate_id":normalized_id,
+                    "sources":[f"session:{candidate['session_id']}",*(candidate.get("evidence_refs") or [])],
+                }} if candidate.get("session_id") else {}),
             ))
             if not response.get("success"):
                 raise WikiBaseException(response.get("message") or "승인된 후보의 Knowledge 저장에 실패했습니다.")
-            write_succeeded = True
             data = response.get("data") or {}
             receipt = service.repository.mark_knowledge_candidate_committed(
                 owner_id, normalized_id, data["qa_file_path"], data.get("topic_file_path"),
             )
+            finalized = True
             return {"candidate": receipt, "knowledge_commit": data}
         except (ValueError, KeyError) as exc:
             raise InvalidArgumentException(str(exc)) from exc
         finally:
-            if claimed and not write_succeeded:
+            # A candidate uses a durable request key, so a failed DB finalize is retryable.
+            if claimed and not finalized:
                 service.repository.release_knowledge_candidate_claim(owner_id, normalized_id)
             service.repository.db_manager.close()

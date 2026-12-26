@@ -5,11 +5,11 @@ from fastapi.responses import Response
 
 WEB_EXACT_PATHS = frozenset({
     "/", "/health", "/dashboard", "/documents", "/inbox", "/learning",
-    "/settings", "/search-feedback", "/callback", "/login", "/logout",
+    "/review", "/baselines", "/logged-out", "/settings", "/search-feedback", "/callback", "/login", "/logout",
 })
 WEB_PATH_PREFIXES = (
     "/search-feedback/", "/settings/", "/api/settings", "/api/keys",
-    "/api/documents", "/api/inbox", "/api/learning", "/api/search-feedback",
+    "/api/library", "/api/documents", "/api/inbox", "/api/learning", "/api/search-feedback",
 )
 
 

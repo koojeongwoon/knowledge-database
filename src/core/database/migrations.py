@@ -1103,6 +1103,119 @@ def _add_iam_user_service_access_inbox(cur) -> None:
     """)
 
 
+def _create_document_library(cur) -> None:
+    cur.execute("ALTER TABLE knowledge_indexing_jobs ADD COLUMN IF NOT EXISTS claim_token uuid")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_write_requests (
+            owner_id text NOT NULL, request_key text NOT NULL, fingerprint text NOT NULL,
+            record_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+            receipt jsonb, PRIMARY KEY(owner_id, request_key)
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_library_documents (
+            owner_id text NOT NULL, file_path text NOT NULL, title text NOT NULL,
+            metadata jsonb NOT NULL, body text NOT NULL, content_hash text NOT NULL,
+            wiki_links text[] NOT NULL DEFAULT '{}', comparable_hash text,
+            updated_at timestamptz NOT NULL DEFAULT now(), opened_at timestamptz,
+            archived_at timestamptz, PRIMARY KEY(owner_id, file_path)
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_library_recent
+        ON knowledge_library_documents(owner_id, updated_at DESC)
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_note_versions (
+            id bigserial PRIMARY KEY, owner_id text NOT NULL, file_path text NOT NULL,
+            content_hash text NOT NULL, markdown text NOT NULL, reason text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_note_version_history
+        ON knowledge_note_versions(owner_id, file_path, id DESC)
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_behavior_document
+        ON knowledge_search_behavior_events (owner_id, file_path, action, search_id)
+    """)
+    # Do not silently rewrite existing user files or reassign old SYSTEM records.
+    cur.execute("""
+        CREATE OR REPLACE VIEW knowledge_live_documents AS
+        SELECT d.*, (d.visibility = 'public' AND d.file_path LIKE 'topics/%'
+                      AND d.owner_id <> 'SYSTEM'
+                      AND coalesce(d.raw_frontmatter->>'visibility','') = 'public') AS explicitly_public
+        FROM knowledge_documents d
+        WHERE NOT EXISTS (
+            SELECT 1 FROM knowledge_library_documents l
+            WHERE l.owner_id = d.owner_id AND l.file_path = d.file_path
+              AND (l.archived_at IS NOT NULL OR l.content_hash <> d.content_hash)
+        )
+    """)
+    cur.execute("""
+        CREATE OR REPLACE VIEW knowledge_library_catalog AS
+        SELECT owner_id, file_path, title, metadata, body, content_hash,
+               updated_at, opened_at, archived_at, wiki_links, comparable_hash FROM knowledge_library_documents
+        UNION ALL
+        SELECT d.owner_id, d.file_path, coalesce(d.title,d.file_path), coalesce(d.raw_frontmatter, '{}'),
+               d.parent_content, d.content_hash, d.updated_at, NULL, NULL, NULL, NULL
+        FROM knowledge_documents d
+        WHERE d.chunk_index=0 AND (d.file_path LIKE 'qa/%' OR d.file_path LIKE 'topics/%')
+          AND NOT EXISTS (SELECT 1 FROM knowledge_library_documents l
+                          WHERE l.owner_id=d.owner_id AND l.file_path=d.file_path)
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_review_decisions (
+            owner_id text NOT NULL, kind text NOT NULL, item_key text NOT NULL,
+            fingerprint text NOT NULL, decision text NOT NULL, note text NOT NULL DEFAULT '',
+            updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(owner_id,kind,item_key)
+        )
+    """)
+
+
+def _upgrade_baseline_management(cur) -> None:
+    cur.execute("""
+        ALTER TABLE knowledge_baseline_drafts DROP CONSTRAINT IF EXISTS uq_baseline_draft_version
+    """)
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS knowledge_active_baseline_version
+        ON knowledge_baseline_drafts(owner_id,name,version) WHERE status <> 'rejected'
+    """)
+    cur.execute("""
+        ALTER TABLE knowledge_baseline_documents ADD COLUMN IF NOT EXISTS id bigserial
+    """)
+    cur.execute("""
+        ALTER TABLE knowledge_baseline_drafts ADD COLUMN IF NOT EXISTS reviewed_sources jsonb
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_baseline_uses (
+            id uuid PRIMARY KEY, owner_id text NOT NULL,
+            release_id uuid NOT NULL REFERENCES knowledge_baseline_releases(release_id),
+            project text NOT NULL, task text NOT NULL, tests text NOT NULL DEFAULT '',
+            recorded_at timestamptz NOT NULL DEFAULT now()
+        )
+    """)
+    cur.execute("DROP INDEX IF EXISTS knowledge_baseline_documents_bm25_idx")
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS knowledge_baseline_document_id
+        ON knowledge_baseline_documents(id)
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS knowledge_baseline_documents_bm25_idx
+        ON knowledge_baseline_documents USING bm25 (id, file_path, title, content)
+        WITH (key_field='id')
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_baseline_exports (
+            id uuid PRIMARY KEY, owner_id text NOT NULL,
+            release_id uuid NOT NULL REFERENCES knowledge_baseline_releases(release_id),
+            destination text NOT NULL, document_paths text[] NOT NULL, digest text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )
+    """)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create_core_schema", _create_core_schema),
     Migration(2, "upgrade_legacy_multitenancy", _upgrade_legacy_multitenancy),
@@ -1133,6 +1246,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(27, "add_user_lifecycle_identity", _add_user_lifecycle_identity),
     Migration(28, "add_iam_user_lifecycle_inbox", _add_iam_user_lifecycle_inbox),
     Migration(29, "add_iam_user_service_access_inbox", _add_iam_user_service_access_inbox),
+    Migration(30, "create_document_library", _create_document_library),
+    Migration(31, "upgrade_baseline_management", _upgrade_baseline_management),
 )
 
 

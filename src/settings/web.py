@@ -1,11 +1,12 @@
 import os
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from src.api.middleware import _validate_api_key_cached
 from src.api_keys.auth import verify_auth_token
@@ -29,24 +30,41 @@ from src.settings.web_configuration import create_configuration_router
 from src.settings.web_content import create_content_router
 from src.settings.web_feedback import create_feedback_router
 from src.settings.web_learning import create_learning_router
+from src.settings.web_library import create_library_router
 from src.settings.web_pages import create_page_router
-from src.settings.web_dispatcher import SettingsPathDispatcher
+from src.settings.web_dispatcher import SettingsPathDispatcher as SettingsPathDispatcher
 from src.core.storage.factory import invalidate_storage_cache
 from src.users.service import VerifiedUserIdentity
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 settings_app = FastAPI(title="LLM-Wiki Settings", docs_url=None, redoc_url=None)
 
-# ─── CORS 설정 (AppSec P1) ───
+# Bearer clients may call the API from other origins. Browser sessions are same-origin.
 settings_app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 실제 배포 환경에 맞춰 도메인 확장 가능
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
 SESSION_COOKIE = "knowledge_session"
+
+
+@settings_app.middleware("http")
+async def protect_cookie_writes(request: Request, call_next):
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(SESSION_COOKIE):
+        origin = request.headers.get("origin")
+        if origin:
+            try:
+                source = urlsplit(origin)
+                same_host = (source.netloc.lower() == request.headers.get("host", "").lower()
+                             and source.scheme in ("https", "http"))
+            except ValueError:
+                same_host = False
+            if not same_host or request.headers.get("sec-fetch-site") == "cross-site":
+                return JSONResponse({"detail":"현재 지식베이스 화면에서 다시 요청해 주세요."}, status_code=403)
+    return await call_next(request)
 
 
 async def _authenticated_user(authorization: Optional[str], session_token: Optional[str] = None) -> str:
@@ -118,6 +136,9 @@ def health():
 
 settings_app.include_router(create_auth_router(lambda: session_store(), SESSION_COOKIE))
 settings_app.include_router(create_page_router(STATIC_DIR, lambda: session_store(), SESSION_COOKIE))
+settings_app.include_router(create_library_router(
+    lambda authorization, session_token: _authenticated_user(authorization, session_token),
+))
 settings_app.include_router(create_content_router(
     lambda authorization, session_token: _authenticated_user(authorization, session_token),
     lambda owner_id: InboxService(owner_id),

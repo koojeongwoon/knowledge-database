@@ -127,7 +127,11 @@ async function loadSettings() {
     );
 
     if (data.llm_model_name && byId("llm-model")) {
-      byId("llm-model").value = data.llm_model_name;
+      const select = byId("llm-model");
+      if (!Array.from(select.options).some(o=>o.value===data.llm_model_name)) {
+        select.add(new Option(data.llm_model_name, data.llm_model_name));
+      }
+      select.value = data.llm_model_name;
     }
 
     byId("storage-type").value = data.storage_type || "s3";
