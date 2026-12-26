@@ -1,6 +1,8 @@
 import json
 from typing import Dict, List, Any, Iterator
 
+from src.indexing.domain.execution import active_claim
+from src.wiki.library_repository import check_owner, check_projection, project_document, projection_hash
 from src.indexing.domain.repository import BaseIndexingRepository
 
 
@@ -18,7 +20,18 @@ class PostgresIndexingRepository(BaseIndexingRepository):
     def _get_owner_id(self) -> str:
         from src.core.config import current_user_config
         config = current_user_config.get() or {}
-        return config.get("user_id", "SYSTEM")
+        return check_owner(config.get("user_id"))
+
+    @staticmethod
+    def _verify_claim(cur, owner_id, file_path):
+        if claim := active_claim.get():
+            cur.execute("""
+                SELECT 1 FROM knowledge_indexing_jobs
+                WHERE owner_id=%s AND file_path=%s AND status='processing' AND claim_token=%s
+                FOR UPDATE
+            """, (owner_id, file_path, claim))
+            if not cur.fetchone():
+                raise ValueError("더 최근의 색인 요청이 있습니다.")
 
     def initialize_db(self):
         from src.core.database.migrations import run_database_migrations
@@ -29,7 +42,7 @@ class PostgresIndexingRepository(BaseIndexingRepository):
         owner_id = self._get_owner_id()
         with self.db_manager.streaming_cursor() as cur:
             cur.execute(
-                "SELECT DISTINCT file_path, content_hash FROM knowledge_documents WHERE owner_id = %s;",
+                "SELECT DISTINCT file_path, CASE WHEN visibility='public' AND (file_path NOT LIKE 'topics/%%' OR raw_frontmatter->>'visibility' IS DISTINCT FROM 'public') THEN '' ELSE content_hash END FROM knowledge_documents WHERE owner_id = %s;",
                 (owner_id,)
             )
             return {row[0]: row[1] for row in cur}
@@ -51,7 +64,7 @@ class PostgresIndexingRepository(BaseIndexingRepository):
 
     def upsert_document_chunk(self, doc_data: Dict[str, Any]):
         owner_id = self._get_owner_id()
-        visibility = doc_data.get("visibility", "public")
+        visibility = doc_data.get("visibility", "private")
         with self.db_manager.cursor() as cur:
             query = """
             INSERT INTO knowledge_documents (
@@ -131,9 +144,9 @@ class PostgresIndexingRepository(BaseIndexingRepository):
                 tags = [tags]
             embedding_str = "[" + ",".join(map(str, doc_data["embedding"])) + "]"
             raw_fm = json.dumps(doc_data.get("raw_frontmatter", {}), default=self._json_serializer)
-            visibility = doc_data.get("visibility", "public")
+            visibility = doc_data.get("visibility", "private")
             if visibility not in ("public", "private"):
-                visibility = "public"
+                visibility = "private"
             values.append((
                 doc_data["file_path"],
                 doc_data.get("chunk_index", 0),
@@ -155,15 +168,22 @@ class PostgresIndexingRepository(BaseIndexingRepository):
         owner_id = self._get_owner_id()
         with self.db_manager.cursor() as cur:
             query = """
-            INSERT INTO knowledge_edges (source_path, target_topic, weight, owner_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO knowledge_edges (source_path, target_topic, weight, owner_id, visibility)
+            VALUES (%s, %s, %s, %s, 'private')
             ON CONFLICT (owner_id, source_path, target_topic) DO UPDATE SET weight = EXCLUDED.weight;
             """
             cur.execute(query, (source_path, target_topic, weight, owner_id))
 
-    def delete_document(self, file_path: str):
+    def observe_document(self, file_path: str) -> str | None:
+        return projection_hash(self.db_manager, self._get_owner_id(), file_path)
+
+    def delete_document(self, file_path: str, *, observed: str | None = None):
         owner_id = self._get_owner_id()
-        with self.db_manager.cursor() as cur:
+        with self.db_manager.transaction() as cur:
+            self._verify_claim(cur, owner_id, file_path)
+            check_projection(cur, owner_id, file_path, observed)
+            cur.execute("""DELETE FROM knowledge_library_documents
+                           WHERE file_path=%s AND owner_id=%s AND archived_at IS NULL""", (file_path,owner_id))
             cur.execute("DELETE FROM knowledge_documents WHERE file_path = %s AND owner_id = %s;", (file_path, owner_id))
             cur.execute("DELETE FROM knowledge_edges WHERE source_path = %s AND owner_id = %s;", (file_path, owner_id))
 
@@ -229,6 +249,8 @@ class PostgresIndexingRepository(BaseIndexingRepository):
         file_path: str,
         chunks: List[Dict[str, Any]],
         edges: List[Dict[str, Any]],
+        source: str | None = None,
+        *, observed: str | None = None,
     ) -> None:
         owner_id = self._get_owner_id()
         chunk_query = """
@@ -244,8 +266,8 @@ class PostgresIndexingRepository(BaseIndexingRepository):
         );
         """
         edge_query = """
-        INSERT INTO knowledge_edges (source_path, target_topic, weight, owner_id)
-        VALUES (%s, %s, %s, %s);
+        INSERT INTO knowledge_edges (source_path, target_topic, weight, owner_id, visibility)
+        VALUES (%s, %s, %s, %s, %s);
         """
 
         chunk_params = []
@@ -255,9 +277,9 @@ class PostgresIndexingRepository(BaseIndexingRepository):
                 tags = []
             elif not isinstance(tags, list):
                 tags = [tags]
-            visibility = doc_data.get("visibility", "public")
+            visibility = doc_data.get("visibility", "private")
             if visibility not in ("public", "private"):
-                visibility = "public"
+                visibility = "private"
             chunk_params.append({
                 "file_path": doc_data["file_path"],
                 "chunk_index": doc_data.get("chunk_index", 0),
@@ -275,6 +297,11 @@ class PostgresIndexingRepository(BaseIndexingRepository):
             })
 
         with self.db_manager.transaction() as cur:
+            self._verify_claim(cur, owner_id, file_path)
+            incoming = chunk_params[0]["content_hash"] if chunk_params else None
+            check_projection(cur, owner_id, file_path, observed, incoming)
+            if source is not None:
+                project_document(cur, owner_id, file_path, source)
             cur.execute(
                 "DELETE FROM knowledge_documents WHERE file_path = %s AND owner_id = %s;",
                 (file_path, owner_id),
@@ -289,7 +316,8 @@ class PostgresIndexingRepository(BaseIndexingRepository):
                 cur.executemany(
                     edge_query,
                     [
-                        (edge["source_path"], edge["target_topic"], edge["weight"], owner_id)
+                        (edge["source_path"], edge["target_topic"], edge["weight"], owner_id,
+                         chunk_params[0]["visibility"] if chunk_params else "private")
                         for edge in edges
                     ],
                 )

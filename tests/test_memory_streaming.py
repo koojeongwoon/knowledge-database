@@ -45,7 +45,16 @@ class StreamingCursorTests(unittest.TestCase):
                 pass
         self.manager.connect.assert_not_called()
 
+    def test_missing_owner_stops_index_access(self):
+        token = current_user_config.set({})
+        self.addCleanup(current_user_config.reset, token)
+        with self.assertRaisesRegex(ValueError, "소유자"):
+            next(PostgresIndexingRepository(self.manager).iter_document_chunks("qa/a.md"))
+        self.manager.connect.assert_not_called()
+
     def test_chunk_iterator_closes_cursor_when_consumer_stops(self):
+        token = current_user_config.set({"user_id": "stream-owner"})
+        self.addCleanup(current_user_config.reset, token)
         self.cursor.__iter__.return_value = iter([(0, "first", "[0.1]"), (1, "second", "[0.2]")])
         chunks = PostgresIndexingRepository(self.manager).iter_document_chunks("qa/a.md")
         self.assertEqual(next(chunks)["content"], "first")
@@ -53,6 +62,23 @@ class StreamingCursorTests(unittest.TestCase):
         chunks.close()
         self.manager.close.assert_called_once()
         self.cursor.fetchall.assert_not_called()
+
+    def test_parallel_first_requests_register_one_pool_shutdown(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        import src.core.database.connection as connection
+
+        with (
+            patch.object(connection, "_connection_pool", None),
+            patch.object(connection, "ConnectionPool") as make_pool,
+            patch.object(connection, "atexit") as shutdown,
+            ThreadPoolExecutor(max_workers=4) as workers,
+        ):
+            requests = [workers.submit(connection.get_connection_pool) for _ in range(8)]
+            self.assertTrue(all(f.result() is make_pool.return_value for f in requests))
+            make_pool.assert_called_once()
+            shutdown.register.assert_called_once_with(make_pool.return_value.close)
 
     def test_pooled_connection_registers_vector_only_once(self):
         from unittest.mock import patch
@@ -93,7 +119,8 @@ class IsolatedDatabaseManager(PostgresDatabaseManager):
         self.conn.execute("""
             CREATE TEMP TABLE knowledge_documents (
                 owner_id text, file_path text, content_hash text,
-                chunk_index integer, content text, embedding text
+                chunk_index integer, content text, embedding text,
+                visibility text DEFAULT 'private', raw_frontmatter jsonb
             )
         """)
         self.conn.execute("""

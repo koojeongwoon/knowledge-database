@@ -74,7 +74,8 @@ def test_commit_plan_paths_and_resources_are_deterministic():
     second = build_commit_plan(command, NOW)
 
     assert first == second
-    assert first.qa_file_path == "qa/2026-07-19/0123-oauth-기준/0123-oauth-기준.md"
+    name = "0123-oauth-기준-" + command.record_id
+    assert first.qa_file_path == f"qa/2026-07-19/{name}/{name}.md"
     assert first.resources == ("tmp/a.png", "tmp/b.pdf")
 
 
@@ -95,9 +96,11 @@ def test_commit_writes_sidecar_journal_and_topic_in_deterministic_order():
         visibility="private",
     )
 
+    directory = result["qa_file_path"].rsplit("/",1)[0]
+    assert directory.startswith("qa/2026-07-19/0123-oauth-")
     assert result["written_paths"] == [
-        "qa/2026-07-19/0123-oauth/assets/report.pdf.md",
-        "qa/2026-07-19/0123-oauth/0123-oauth.md",
+        f"{directory}/assets/report.pdf.md",
+        result["qa_file_path"],
         "topics/Development/oauth.md",
     ]
     assert 'visibility: "private"' in storage.files[result["qa_file_path"]]
@@ -128,5 +131,36 @@ def test_queue_failure_reports_saved_paths_for_retry():
     with pytest.raises(DatabaseException, match="파일은 저장되었지만") as error:
         coordinator.commit(title="A", description="", tags=[], content="body")
 
-    assert "qa/2026-07-19/0123-a/0123-a.md" in str(error.value)
-    assert "qa/2026-07-19/0123-a/0123-a.md" in storage.files
+    (path,) = storage.files
+    assert path.startswith("qa/2026-07-19/0123-a-")
+    assert path in str(error.value)
+
+
+def test_same_minute_writes_protect_titles_and_body_examples():
+    from src.wiki.domain.parser import split_metadata
+    storage = MemoryStorage()
+    manager = _manager(storage)
+    paths = []
+    for value in ("첫 기록", "둘째 기록"):
+        saved = manager.commit_knowledge('이벤트 "처리 완료" 확인', '설명: "내용"', [], value,
+                                         topic_name="결제",topic_update_text='timestamp: "예시"')
+        paths.append(saved["qa_file_path"])
+        fm, body = split_metadata(storage.read_text(paths[-1]))
+        assert fm["title"] == '이벤트 "처리 완료" 확인' and value in body
+    assert len(set(paths)) == 2
+    metadata, body = split_metadata(storage.read_text(saved["topic_file_path"]))
+    assert metadata["visibility"] == "private"
+    assert body.count('timestamp: "예시"') == 2
+
+
+def test_private_commit_cannot_append_to_public_topic():
+    path = "topics/Development/shared.md"
+    original = "---\nvisibility: public\n---\n# shared"
+    storage = MemoryStorage({path: original})
+    saved = _manager(storage).commit_knowledge(
+        "결정", "", [], "개인", topic_name="shared", topic_update_text="개인",
+    )
+    assert saved["topic_file_path"] is None
+    assert "공개 토픽" in saved["details"]
+    assert storage.read_text(path) == original
+    assert saved["written_paths"] == [saved["qa_file_path"]]

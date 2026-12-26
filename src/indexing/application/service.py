@@ -99,6 +99,7 @@ class WikiIndexer:
         from src.wiki.domain.parser import extract_wiki_links, split_markdown_by_headers, chunk_text
         repo = self.repository_factory(db_manager)
 
+        observed = repo.observe_document(rel_path)
         content = self.storage.read_text(rel_path)
         parsed_data = parse_markdown_content(content, rel_path)
         content_hash = parsed_data["content_hash"]
@@ -185,7 +186,7 @@ class WikiIndexer:
 
         # 임베딩 준비가 모두 끝난 뒤 청크와 엣지를 하나의 트랜잭션으로 교체합니다.
         # 이 단계 이전에 실패하면 기존 검색 인덱스는 그대로 유지됩니다.
-        repo.replace_document(rel_path, db_chunks, db_edges)
+        repo.replace_document(rel_path, db_chunks, db_edges, content, observed=observed)
 
         # Ontology is a best-effort side path after the direct transaction has
         # succeeded. Its output is never added to direct chunks, edges, or ranks.
@@ -255,14 +256,24 @@ class WikiIndexer:
         self.repository.initialize_db()
         
         # 2. 로컬 파일 목록 및 DB의 파일 해시 맵 획득
-        local_files = (
-            [path for path in requested_files if self.storage.exists(path)]
-            if scoped
-            else self._get_local_files()
+        failed_paths = []
+        batch = scoped and len(requested_files) > 1
+        if scoped:
+            local_files = []
+            for path in requested_files:
+                try:
+                    if self.storage.exists(path):
+                        local_files.append(path)
+                except Exception:
+                    if not batch:
+                        raise
+                    failed_paths.append(path)
+        else:
+            local_files = self._get_local_files()
+
+        inventory = self.inventory_collector.collect(
+            local_files, failed_paths=failed_paths if batch else None,
         )
-        
-        # 2-1. 파일을 한 번씩 파싱하여 불변 inventory를 구축합니다.
-        inventory = self.inventory_collector.collect(local_files)
         local_hashes = inventory.local_hashes
         self.topic_metadata = inventory.edge_metadata
 
@@ -288,6 +299,8 @@ class WikiIndexer:
             else self.repository.get_all_file_hashes()
         )
         
+        for path in failed_paths:
+            db_hashes.pop(path, None)
         plan = plan_indexing_changes(local_hashes, db_hashes)
         stats: IndexingStats = {
             "created": 0,
@@ -296,6 +309,9 @@ class WikiIndexer:
             "skipped": len(plan.skipped),
         }
 
+        if failed_paths:
+            stats["failed_paths"] = failed_paths
+
         # 3. 로컬에서 제거된 인덱스 파일 DB에서 삭제
         for rel_path in plan.deleted:
             self.observer.emit(IndexingEvent(
@@ -303,7 +319,18 @@ class WikiIndexer:
                 f"[-] Deleting indexed file (removed locally): {rel_path}",
                 file_path=rel_path,
             ))
-            self.repository.delete_document(rel_path)
+            try:
+                observed = self.repository.observe_document(rel_path)
+                if self.storage.exists(rel_path):
+                    # Objects omitted from a partial listing must not be deleted.
+                    stats.setdefault("failed_paths", []).append(rel_path)
+                    continue
+                self.repository.delete_document(rel_path, observed=observed)
+            except Exception:
+                if not batch:
+                    raise
+                stats.setdefault("failed_paths", []).append(rel_path)
+                continue
             self._delete_ontology_shadow(rel_path, self.db_manager)
             stats["deleted"] += 1
 
@@ -332,6 +359,7 @@ class WikiIndexer:
             stats["created"] += batch_result.created_count
             stats["updated"] += batch_result.updated_count
             if batch_result.failures:
+                stats.setdefault("failed_paths", []).extend(failure.file_path for failure in batch_result.failures)
                 for failure in batch_result.failures:
                     self.observer.emit(IndexingEvent(
                         IndexingEventKind.FILE_FAILED,
@@ -344,7 +372,7 @@ class WikiIndexer:
                 f"[sequential] {len(targets)} files to process",
                 details=(("parallel", False), ("target_count", len(targets))),
             ))
-            self._process_sequential(targets, stats)
+            self._process_sequential(targets, stats, batch=batch)
                 
         self._emit_completed(stats)
         return stats
@@ -360,8 +388,17 @@ class WikiIndexer:
         self,
         targets: List[Tuple[str, bool]],
         stats: IndexingStats,
+        *, batch=False,
     ) -> None:
         """변경 대상 파일들을 직렬로 처리합니다. 기존 db_manager를 그대로 사용합니다."""
         for rel_path, is_new in targets:
-            result = self._process_single_file(rel_path, is_new, self.db_manager)
-            stats[result.value] += 1
+            try:
+                result = self._process_single_file(rel_path, is_new, self.db_manager)
+                stats[result.value] += 1
+            except Exception as exc:
+                if len(targets) == 1 and not batch:
+                    raise
+                stats.setdefault("failed_paths", []).append(rel_path)
+                self.observer.emit(IndexingEvent(
+                    IndexingEventKind.FILE_FAILED, f"Indexing failed: {exc}", file_path=rel_path,
+                ))

@@ -1,10 +1,100 @@
-<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LLM-Wiki 대시보드</title><link rel="stylesheet" href="/settings/assets/settings.css"><link rel="stylesheet" href="/settings/assets/dashboard.css"></head>
-<body><main class="shell dashboard-shell">
-<nav class="top-nav"><a class="active" href="/dashboard">대시보드</a><a href="/learning">학습</a><a href="/inbox">Inbox</a><a href="/documents">문서</a><a href="/settings">연결 설정</a></nav>
-<header class="dashboard-header"><div><p class="eyebrow">LLM-WIKI</p><h1>대시보드</h1><p class="intro">MCP 연결에 사용할 API 키를 직접 발급하고 관리합니다.</p></div><button id="logout-button" class="secondary" type="button">로그아웃</button></header>
-<section class="summary-grid" aria-label="서비스 요약"><article class="summary-card"><span>활성 API 키</span><strong id="key-count">—</strong></article><article class="summary-card"><span>MCP 엔드포인트</span><strong class="endpoint">https://mcp.lynply.com/mcp</strong></article></section>
-<section class="card"><div class="section-heading"><div><span>01</span><h2>API 키</h2></div><button id="open-create" class="primary compact" type="button">새 키 발급</button></div><p class="hint">키 원문은 발급 직후 한 번만 표시됩니다. 안전한 곳에 복사해 두세요.</p><div id="key-message" class="message" role="status" aria-live="polite"></div><div id="key-list" class="key-list"></div></section>
-</main>
-<dialog id="create-dialog"><form id="create-form" method="dialog" class="dialog-card"><div class="section-heading"><div><span>NEW</span><h2>API 키 발급</h2></div><button id="close-create" class="icon-button" type="button" aria-label="닫기">×</button></div><label for="key-name">키 이름</label><input id="key-name" maxlength="100" placeholder="예: MacBook Codex" required><label for="validity-days">유효 기간</label><select id="validity-days"><option value="30">30일</option><option value="90">90일</option><option value="365" selected>1년</option><option value="1095">3년</option></select><div id="create-message" class="message" role="status"></div><button id="create-button" class="primary" type="submit">발급하기</button></form></dialog>
-<dialog id="secret-dialog"><div class="dialog-card"><div class="section-heading"><div><span>READY</span><h2>키가 발급되었습니다</h2></div></div><p class="hint warning">이 창을 닫으면 키 원문을 다시 확인할 수 없습니다.</p><div class="secret-box"><code id="plain-key"></code><button id="copy-key" class="secondary" type="button">복사</button></div><div id="copy-message" class="message" role="status"></div><button id="close-secret" class="primary" type="button">복사 완료</button></div></dialog>
-<script src="/settings/assets/dashboard.js" defer></script></body></html>
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 대시보드 · 홈</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+    <link rel="stylesheet" href="/settings/assets/dashboard.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="spread">
+        <div>
+          <p class="eyebrow" id="today">MY WORKSPACE</p>
+          <h1>나의 지식 공간</h1>
+        </div>
+        <div class="actions">
+          <a class="action" href="/inbox">자료 넣기</a>
+          <button class="action solid" id="quick">＋ 빠른 기록</button>
+        </div>
+      </header>
+      <section class="home-search" aria-label="내 지식 검색">
+        <div>
+          <h2>기억해 둔 내용을 찾아보세요</h2>
+          <form action="/documents" role="search">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6" />
+            </svg>
+            <input
+              type="search"
+              name="q"
+              aria-label="내 지식 검색"
+              maxlength="300"
+              placeholder="제목, 내용, 태그, 별칭 또는 경로"
+            />
+            <button class="action solid" type="submit">검색</button>
+          </form>
+          <div class="actions" id="topics" aria-label="최근 태그"></div>
+        </div>
+        <svg class="shelf" aria-hidden="true" viewBox="0 0 255 190">
+          <ellipse cx="136" cy="161" rx="103" ry="11" fill="#bdd7c9" />
+          <g transform="translate(29 18)" stroke="#295946" stroke-width="1.65" stroke-linejoin="round">
+            <path d="M14 49 56 35h58l12 13h67v84l-43 13H14Z" fill="#629477" />
+            <path d="m25 64 153-29 14 79-145 28z" fill="#f5cf82" />
+            <g transform="rotate(9 121 70)">
+              <rect x="64" y="7" width="96" height="109" rx="6" fill="#fffdf3" />
+              <path fill="#f4b346" d="M127 7h16v32l-8-7-8 7Z" />
+              <path d="M79 27h29m-29 8h19" stroke-width="4" />
+              <path d="M79 52h47m-47 9h63m-63 9h56" stroke="#95af9f" stroke-width="2.5" />
+            </g>
+            <g transform="rotate(-9 68 85)">
+              <rect x="23" y="36" width="70" height="83" rx="5" fill="#fafbf1" />
+              <path d="M42 36v83" stroke="#87ab95" />
+              <path d="M51 51h32M51 60h20" stroke-width="3" />
+            </g>
+            <path d="M13 64h58l12 10h71l-4 71H14Z" fill="#46886a" />
+            <path d="m154 74 39-15v73l-43 13z" fill="#246448" />
+            <rect x="56" y="93" width="51" height="25" rx="3" fill="#e8f0df" />
+            <path d="M67 106h29" stroke-width="3" />
+            <path d="M189 31q0-17 17-17-17 0-17-17 0 17-17 17 17 0 17 17z" fill="#ffc451" />
+          </g>
+        </svg>
+      </section>
+      <div id="notice" class="notice" role="status"></div>
+      <section id="setup" hidden class="panel"></section>
+      <div class="home-grid">
+        <section class="panel">
+          <div class="spread">
+            <h2>최근 문서</h2>
+            <a class="action quiet small" href="/documents">전체 보기 →</a>
+          </div>
+          <div id="recent" class="rows" aria-live="polite">
+            <p class="blank">문서를 불러오는 중입니다.</p>
+          </div>
+        </section>
+        <aside class="stack">
+          <section class="panel">
+            <h2>오늘 할 일</h2>
+            <div id="todo" class="rows"></div>
+          </section>
+          <section class="panel">
+            <h2>내 지식 현황</h2>
+            <div id="overview" class="rows"></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+    <script src="/settings/assets/reader.js" defer></script>
+    <script src="/settings/assets/dashboard.js" defer></script>
+  </body>
+</html>

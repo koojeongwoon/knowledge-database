@@ -136,12 +136,13 @@ class RetrievalPostgresContract(unittest.TestCase):
         key = uuid.uuid4().hex
         owner, other = "probe-"+key, "other-"+key
         word = "contractprobe"+key[:8]
-        public, private = f"qa/{key}-public.md", f"qa/{key}-private.md"
+        public, private = f"topics/{key}-public.md", f"qa/{key}-private.md"
         vector = Vector([1.0]+[0.0]*1535)
         rows = [(public, owner, "public", word + " padding"*200),
                 (private, owner, "private", word + " padding"*200),
                 (f"baselines/{key}.md", owner, "private", word),
                 (f"baseline-drafts/{key}.md", owner, "private", word)]
+        implicit = f"topics/{key}-implicit.md"
         rows.extend((f"qa/{key}-denied-{i}.md", other, "private", word+" "+word) for i in range(30))
         token = current_user_config.set({"user_id": owner})
         try:
@@ -150,6 +151,8 @@ class RetrievalPostgresContract(unittest.TestCase):
                     (file_path,owner_id,visibility,doc_type,title,content,parent_content,content_hash,embedding)
                     VALUES (%s,%s,%s,'topic',%s,%s,'','probe',%b)""",
                     [(path,who,visibility,"probe "+path,content,vector) for path,who,visibility,content in rows])
+                cur.execute("""UPDATE knowledge_documents SET raw_frontmatter='{"visibility":"public"}'
+                               WHERE file_path=%s AND owner_id=%s""", (public, owner))
                 cur.execute("""INSERT INTO knowledge_edges(source_path,target_topic,owner_id,visibility)
                     VALUES (%s,%s,%s,'public'),(%s,%s,%s,'public')""",
                     (public,"probe "+private,owner,public,"probe "+rows[-1][0],other))
@@ -160,9 +163,15 @@ class RetrievalPostgresContract(unittest.TestCase):
             self.assertFalse(denied.intersection(d["file_path"] for d in vector_hits))
             graph = repository.get_connected_documents([public], 5)
             self.assertEqual({d["file_path"] for d in graph}, {private})
+            with database.cursor() as cur:
+                cur.execute("""INSERT INTO knowledge_documents
+                    (file_path,owner_id,visibility,doc_type,title,content,parent_content,content_hash,embedding)
+                    VALUES (%s,%s,'public','topic',%s,%s,'','probe',%b)""",
+                    (implicit, owner, implicit, word, vector))
             current_user_config.set({"user_id": other})
             other_hits = repository.keyword_search(word, 50)
             self.assertNotIn(private, {d["file_path"] for d in other_hits})
+            self.assertNotIn(implicit, {d["file_path"] for d in other_hits})
             self.assertIn(public, {d["file_path"] for d in other_hits})
         finally:
             current_user_config.reset(token)

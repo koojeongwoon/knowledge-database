@@ -1,32 +1,128 @@
 <!doctype html>
 <html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>LLM-Wiki 학습 현황</title>
-  <link rel="stylesheet" href="/settings/assets/settings.css">
-  <link rel="stylesheet" href="/settings/assets/dashboard.css">
-  <link rel="stylesheet" href="/settings/assets/learning.css">
-</head>
-<body>
-<main class="learning-shell">
-  <nav class="top-nav"><a href="/dashboard">대시보드</a><a class="active" href="/learning">학습</a><a href="/inbox">Inbox</a><a href="/documents">문서</a><a href="/settings">연결 설정</a><a href="/search-feedback">검색 평가</a></nav>
-  <header class="learning-header"><div><p class="eyebrow">LEARNING LOOP</p><h1>학습 현황</h1><p class="intro">세션, 복습, 지식화 흐름을 확인합니다. LLM의 판정은 실제 이해도의 정답이 아닙니다.</p></div><div class="header-actions"><select id="period" aria-label="조회 기간"><option value="7">최근 7일</option><option value="30" selected>최근 30일</option><option value="90">최근 90일</option></select><button id="refresh" class="secondary" type="button">새로고침</button></div></header>
-  <div id="message" class="message" role="status" aria-live="polite"></div>
-  <section id="summary" class="learning-summary" aria-label="학습 요약"></section>
-  <section class="learning-grid">
-    <article class="card"><div class="section-heading"><div><span>01</span><h2>튜터 판정</h2></div></div><p class="hint">클라이언트 LLM이 제출한 흐름 제어용 판정입니다.</p><div id="assessments" class="metric-list"></div></article>
-    <article class="card"><div class="section-heading"><div><span>02</span><h2>지식화 결정</h2></div></div><p class="hint">사용자가 후보별로 명시적으로 승인하거나 거절한 결과입니다.</p><div id="candidates" class="metric-list"></div></article>
-  </section>
-  <section class="learning-grid evidence-grid">
-    <article class="card"><div class="section-heading"><div><span>03</span><h2>독립 학습 증거</h2></div></div><p class="hint">힌트 없이 성공한 인출·이해·전이 비율입니다.</p><div id="learning-evidence" class="evidence-list"></div></article>
-    <article class="card"><div class="section-heading"><div><span>04</span><h2>지연 전이 복습</h2></div></div><p class="hint">near 성공 후 far 전이로 승격된 복습 흐름입니다.</p><div id="delayed-transfer" class="evidence-list"></div></article>
-  </section>
-  <section class="card"><div class="section-heading"><div><span>05</span><h2>메타인지 보정</h2></div></div><p class="hint">답변 전 확신과 무힌트 실제 성과가 얼마나 일치했는지 보여줍니다.</p><div class="calibration-summary"><strong id="calibration-rate">측정 전</strong><span>보정 일치율</span></div><div id="calibration" class="metric-list"></div></section>
-  <section class="card"><div class="section-heading"><div><span>06</span><h2>주제별 활동</h2></div></div><div id="topics" class="data-table"></div></section>
-  <section class="card"><div class="section-heading"><div><span>07</span><h2>최근 학습 세션</h2></div></div><div id="sessions" class="session-list"></div></section>
-  <aside class="metric-notice"><strong>지표 해석 원칙</strong><span id="metric-notice">LLM 판정과 사용자 행동을 불러오는 중입니다.</span></aside>
-</main>
-<script src="/settings/assets/learning.js" defer></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 학습 현황</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+    <link rel="stylesheet" href="/settings/assets/dashboard.css" />
+    <link rel="stylesheet" href="/settings/assets/learning.css" />
+  </head>
+  <body>
+    <main class="learning-shell">
+      <header class="spread">
+        <div>
+          <p class="eyebrow">STUDY</p>
+          <h1>학습</h1>
+        </div>
+        <div class="actions">
+          <button class="action" id="diagnose">자기 진단</button>
+          <button class="action solid" id="start">＋ 학습 시작</button>
+        </div>
+      </header>
+      <div class="notice" id="notice" role="status"></div>
+      <div class="stack" id="study"></div>
+      <div class="spread" id="metrics-heading">
+        <h2>학습 현황</h2>
+        <div class="header-actions">
+          <select id="period" aria-label="조회 기간">
+            <option value="7">최근 7일</option>
+            <option value="30" selected>최근 30일</option>
+            <option value="90">최근 90일</option>
+          </select>
+          <button id="refresh" class="secondary" type="button">새로고침</button>
+        </div>
+      </div>
+      <p class="intro">
+        내 평가와 AI 튜터의 평가를 따로 볼 수 있습니다. 두 평가 모두 실제 이해도와 다를 수 있습니다.
+      </p>
+      <div id="message" class="message" role="status" aria-live="polite"></div>
+      <section id="summary" class="learning-summary" aria-label="학습 요약"></section>
+      <section class="learning-grid">
+        <article class="card">
+          <div class="section-heading">
+            <div>
+              <span>01</span>
+              <h2>튜터 판정</h2>
+            </div>
+          </div>
+          <p class="hint">AI 튜터가 다음 질문을 고를 때 사용한 평가입니다.</p>
+          <div id="assessments" class="metric-list"></div>
+          <h3 class="self-title">자가 평가</h3>
+          <div id="self-ratings" class="metric-list"></div>
+        </article>
+        <article class="card">
+          <div class="section-heading">
+            <div>
+              <span>02</span>
+              <h2>지식 후보 검토</h2>
+            </div>
+          </div>
+          <p class="hint">내가 승인하거나 거절한 후보를 집계합니다.</p>
+          <div id="candidates" class="metric-list"></div>
+        </article>
+      </section>
+      <section class="learning-grid evidence-grid">
+        <article class="card">
+          <div class="section-heading">
+            <div>
+              <span>03</span>
+              <h2>혼자 답한 결과</h2>
+            </div>
+          </div>
+          <p class="hint">각 유형의 질문에 힌트 없이 답한 성공률입니다.</p>
+          <div id="learning-evidence" class="evidence-list"></div>
+        </article>
+        <article class="card">
+          <div class="section-heading">
+            <div>
+              <span>04</span>
+              <h2>시간이 지난 뒤 다시 적용하기</h2>
+            </div>
+          </div>
+          <p class="hint">비슷한 상황에서 적용에 성공하면 다음에는 새로운 상황을 다룹니다.</p>
+          <div id="delayed-transfer" class="evidence-list"></div>
+        </article>
+      </section>
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <span>05</span>
+            <h2>내 확신과 실제 결과</h2>
+          </div>
+        </div>
+        <p class="hint">답하기 전의 자신감과 힌트 없이 답한 결과를 비교합니다.</p>
+        <div class="calibration-summary">
+          <strong id="calibration-rate">측정 전</strong>
+          <span>예상과 결과가 일치한 비율</span>
+        </div>
+        <div id="calibration" class="metric-list"></div>
+      </section>
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <span>06</span>
+            <h2>주제별 활동</h2>
+          </div>
+        </div>
+        <div id="topics" class="data-table"></div>
+      </section>
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <span>07</span>
+            <h2>최근 학습 세션</h2>
+          </div>
+        </div>
+        <div id="sessions" class="session-list"></div>
+      </section>
+      <aside class="metric-notice">
+        <strong>지표 해석 원칙</strong>
+        <span id="metric-notice">LLM 판정과 사용자 행동을 불러오는 중입니다.</span>
+      </aside>
+    </main>
+    <script src="/settings/assets/learning.js" defer></script>
+    <script src="/settings/assets/reader.js" defer></script>
+    <script src="/settings/assets/study.js" defer></script>
+  </body>
 </html>

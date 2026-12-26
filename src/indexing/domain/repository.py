@@ -28,8 +28,12 @@ class BaseIndexingRepository(ABC):
     def insert_edge(self, source_path: str, target_topic: str, weight: float = 1.0) -> None:
         pass
 
+    def observe_document(self, file_path: str) -> str | None:
+        """Revision seen before storage access. Used by concurrent adapters."""
+        return None
+
     @abstractmethod
-    def delete_document(self, file_path: str) -> None:
+    def delete_document(self, file_path: str, *, observed: str | None = None) -> None:
         pass
 
     @abstractmethod
@@ -54,6 +58,8 @@ class BaseIndexingRepository(ABC):
         file_path: str,
         chunks: List[Dict[str, Any]],
         edges: List[Dict[str, Any]],
+        source: str | None = None,
+        *, observed: str | None = None,
     ) -> None:
         """문서 청크와 엣지를 하나의 트랜잭션에서 원자적으로 교체합니다."""
         pass

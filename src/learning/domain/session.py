@@ -115,7 +115,8 @@ class LearningSessionPlanner:
             raise ValueError("올바르지 않은 다음 질문 유형입니다.")
         follow_up = None
         if next_question and str(next_question).strip():
-            next_dimension = "transfer" if question_type == "application" else "retrieval"
+            next_dimension = {"application":"transfer","comparison":"comprehension",
+                              "counterexample":"comprehension"}.get(question_type,"retrieval")
             normalized_next_transfer = str(next_transfer_level or "none").lower()
             if next_dimension == "transfer" and normalized_next_transfer == "none":
                 normalized_next_transfer = "near"

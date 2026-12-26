@@ -39,13 +39,17 @@ class LearningDashboardRepository:
             candidate_counts = {row[0]: row[1] for row in cur.fetchall()}
 
             cur.execute("""
-                SELECT assessment, COUNT(*) AS count
+                SELECT assessment,
+                       COUNT(*) FILTER (WHERE feedback_plan->>'assessment_source' IS DISTINCT FROM 'self') AS count,
+                       COUNT(*) FILTER (WHERE feedback_plan->>'assessment_source'='self') AS self_count
                 FROM knowledge_learning_attempts
                 WHERE owner_id = %s
                   AND created_at >= CURRENT_TIMESTAMP - (%s * interval '1 day')
                 GROUP BY assessment ORDER BY assessment
             """, (owner_id, days))
-            assessment_counts = {row[0]: row[1] for row in cur.fetchall()}
+            assessment_rows = cur.fetchall()
+            assessment_counts = {row[0]:row[1] for row in assessment_rows}
+            self_counts = {row[0]:row[2] for row in assessment_rows}
 
             cur.execute("""
                 SELECT
@@ -216,6 +220,7 @@ class LearningDashboardRepository:
                 status: candidate_counts.get(status, 0)
                 for status in ("pending", "approved", "rejected", "committing", "committed")
             },
+            "self_assessments": self_counts,
             "client_llm_assessments": {
                 status: assessment_counts.get(status, 0)
                 for status in ("mastered", "partial", "misconception", "unknown", "unverifiable")

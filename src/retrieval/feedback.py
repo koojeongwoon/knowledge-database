@@ -1,6 +1,5 @@
 import hashlib
 import json
-import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -30,6 +29,18 @@ _ONTOLOGY_RULE_TYPES = {
 
 def redact_search_query(query: str) -> str:
     return sanitize_text(query)[:4000]
+
+
+def document_activity(cur, owner_id: str, file_path: str) -> Dict[str, int]:
+    """Count opens and searches with explicit evidence separately, across document versions."""
+    cur.execute("""
+        SELECT count(*) FILTER (WHERE action = 'open'),
+               count(DISTINCT search_id) FILTER (WHERE action = 'cite')
+        FROM knowledge_search_behavior_events
+        WHERE owner_id = %s AND file_path = %s
+    """, (owner_id, file_path))
+    opened, adopted = cur.fetchone()
+    return {"opened": opened, "adopted": adopted}
 
 
 class SearchFeedbackService:
@@ -387,4 +398,7 @@ class SearchFeedbackService:
                 RETURNING occurred_at
             """, (search_id, owner_id, file_path, action, position))
             occurred_at = cur.fetchone()[0]
-        return {"search_id": search_id, "occurred_at": occurred_at.isoformat()}
+            result: Dict[str, Any] = {"search_id": search_id, "occurred_at": occurred_at.isoformat()}
+            if file_path and action in {"open", "cite"}:
+                result["activity"] = document_activity(cur, owner_id, file_path)
+        return result

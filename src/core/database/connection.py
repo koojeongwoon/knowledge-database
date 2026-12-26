@@ -1,3 +1,4 @@
+import atexit
 import logging
 import uuid
 from threading import Lock
@@ -5,10 +6,10 @@ from time import monotonic
 from select import select
 from contextlib import contextmanager
 from typing import Generator, Any
-from psycopg_pool import ConnectionPool
 from psycopg import OperationalError
 from psycopg.pq import ConnStatus, TransactionStatus
 from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
 
 from src.core.config import DATABASE_URL, DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS, settings
 from src.core.database.base import BaseDatabaseManager
@@ -58,22 +59,26 @@ def _configure_connection(conn) -> None:
 
 def get_connection_pool() -> ConnectionPool:
     global _connection_pool
-    if _connection_pool is None:
-        with _pool_lock:
-            if _connection_pool is None:
-                logger.info("Initializing database pool (min=%s, max=%s)", DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS)
-                _connection_pool = ConnectionPool(
-                    conninfo=DATABASE_URL,
-                    min_size=DB_MIN_CONNECTIONS,
-                    max_size=DB_MAX_CONNECTIONS,
-                    timeout=settings.db_pool_timeout_seconds,
-                    max_waiting=settings.db_pool_max_waiting,
-                    kwargs={"connect_timeout": settings.db_connect_timeout_seconds},
-                    check=_check_connection,
-                    configure=_configure_connection,
-                    open=True,
-                )
-    return _connection_pool
+    with _pool_lock:
+        if _connection_pool is None:
+            logger.info(
+                "Initializing psycopg_pool.ConnectionPool (min=%d, max=%d)",
+                DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS,
+            )
+            _connection_pool = ConnectionPool(
+                conninfo=DATABASE_URL,
+                min_size=DB_MIN_CONNECTIONS,
+                max_size=DB_MAX_CONNECTIONS,
+                timeout=settings.db_pool_timeout_seconds,
+                max_waiting=settings.db_pool_max_waiting,
+                kwargs={"connect_timeout": settings.db_connect_timeout_seconds},
+                check=_check_connection,
+                configure=_configure_connection,
+                open=True,
+            )
+            # Join worker threads before interpreter finalization, including short-lived CLI runs.
+            atexit.register(_connection_pool.close)
+        return _connection_pool
 
 
 class PostgresDatabaseManager(BaseDatabaseManager):

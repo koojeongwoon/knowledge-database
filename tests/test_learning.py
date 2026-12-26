@@ -83,6 +83,17 @@ class LearningPreparationServiceTests(unittest.TestCase):
         self.assertEqual(result["effective_scope"], "none")
         self.assertIsNone(result["first_question"])
 
+    def test_saved_url_is_not_source_evidence(self):
+        inbox = Mock()
+        inbox.read_for_learning.return_value = {"item":{"id":"a"*32,"title":"문서"},
+                                                "content_status":"metadata_only","content":None}
+        plan = LearningPreparationService(inbox,lambda *_:None).prepare(
+            "문서",scope="inbox",inbox_item_ids=["a"*32])
+        self.assertEqual(plan["effective_scope"],"none")
+        self.assertEqual(plan["source_summary"]["readable_inbox_count"],0)
+        self.assertIsNone(plan["first_question"])
+        self.assertIn("자기 진단"," ".join(plan["warnings"]))
+
     def test_invalid_options_are_rejected(self):
         service = LearningPreparationService(Mock(), lambda query, limit: "")
         with self.assertRaises(ValueError):
@@ -533,6 +544,7 @@ class LearningKnowledgeCommitTests(unittest.TestCase):
             title="학습 결과", description="설명", tags=["oauth"],
             content="교정된 내용", topic_name=None, topic_update_text=None,
             visibility="private",
+            client_request_id="candidate:33333333-3333-4333-8333-333333333333",
         )
         repository.mark_knowledge_candidate_committed.assert_called_once()
 
