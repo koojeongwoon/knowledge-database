@@ -3,6 +3,8 @@ import posixpath
 from collections.abc import Callable
 from typing import Any
 
+from src.core.storage.versions import WriteConflict, read_version, write_version
+from src.wiki.domain.parser import split_metadata
 from src.api.exceptions import DatabaseException, StorageOperationException
 from src.wiki.domain.commit import (
     KnowledgeCommitCommand,
@@ -71,30 +73,40 @@ class ResourceCopyExecutor:
 
 
 class JournalWriteExecutor:
-    def __init__(self, storage):
-        self.storage = storage
+    def __init__(self, storage, writer=None):
+        self.storage, self.writer = storage, writer
 
     def execute(self, plan, content: str) -> str:
+        path = plan.qa_file_path
         try:
-            self.storage.write_text(plan.qa_file_path, build_journal_markdown(
+            text = build_journal_markdown(
                 plan.command.title, plan.command.description, list(plan.command.tags),
-                content, plan.timestamp, plan.command.visibility,
-            ))
-            return plan.qa_file_path
+                content, plan.timestamp, source=plan.command.source, record_id=plan.command.record_id,
+                extra=plan.command.extra,
+            )
+            previous = self.storage.read_text(path) if self.storage.exists(path) else None
+            if previous is not None and previous != text:
+                raise WriteConflict("같은 기록이 이미 수정됐습니다.")
+            if self.writer:
+                self.writer.write(path, text, previous=previous)
+            elif not previous:
+                write_version(self.storage, path, text)
+            return path
         except Exception as error:
             raise StorageOperationException(f"Q&A 저널 파일 쓰기 실패: {error}") from error
 
 
 class TopicSynthesisExecutor:
-    def __init__(self, storage, repository: TopicMetadataRepository):
-        self.storage = storage
-        self.repository = repository
+    def __init__(self, storage, repository: TopicMetadataRepository, writer=None):
+        self.storage, self.repository, self.writer = storage, repository, writer
 
     def execute(self, plan) -> tuple[str | None, str]:
         topic_name = plan.command.topic_name
         if not topic_name:
             return None, ""
         topic_slug = slugify(topic_name)
+        if not topic_slug or len(topic_slug) > 180:
+            return None, " · 토픽 이름을 확인해 주세요"
         category = "Development"
         try:
             record = self.repository.get_topic_by_name(topic_slug)
@@ -116,21 +128,32 @@ class TopicSynthesisExecutor:
         except Exception as error:
             raise DatabaseException(f"토픽 메타데이터 DB 동기화 실패: {error}") from error
 
-        try:
-            if self.storage.exists(topic_path):
-                updated = synthesize_topic(
-                    self.storage.read_text(topic_path), plan.command.topic_update_text, plan.timestamp,
-                )
-                self.storage.write_text(topic_path, updated)
-                return topic_path, f" 및 토픽 '{topic_slug}.md' 누적 합성"
-            created = build_new_topic_markdown(
-                topic_name, list(plan.command.tags), plan.command.topic_update_text, plan.timestamp,
-            )
-            self.storage.write_text(topic_path, created)
-            return topic_path, f" 및 신규 토픽 '{topic_slug}.md' 생성"
-        except Exception as error:
-            action = "기존 토픽 마크다운 업데이트" if self.storage.exists(topic_path) else "신규 토픽 마크다운 생성"
-            raise StorageOperationException(f"{action} 실패: {error}") from error
+        if not topic_path.startswith("topics/") or ".." in topic_path.split("/"):
+            return None, " · 토픽 경로를 확인해 주세요"
+        cmd = plan.command
+        for attempt in range(3):
+            try:
+                previous, version = None, None
+                if self.storage.exists(topic_path):
+                    previous, version = read_version(self.storage, topic_path)
+                    header, _ = split_metadata(previous)
+                    if header.get("visibility") == "public" and cmd.visibility != "public":
+                        return None, " · 공개 토픽에는 비공개 내용을 추가하지 않았습니다"
+                    text = synthesize_topic(previous, cmd.topic_update_text, plan.timestamp, cmd.record_id)
+                else:
+                    text = build_new_topic_markdown(
+                        topic_name, list(cmd.tags), cmd.topic_update_text, plan.timestamp,
+                        cmd.visibility, cmd.record_id,
+                    )
+                if self.writer:
+                    self.writer.write(topic_path, text, previous=previous, version=version, reason="토픽 합성")
+                elif previous != text:
+                    write_version(self.storage, topic_path, text, version)
+                return topic_path, f" · 토픽 {topic_name} 저장"
+            except WriteConflict:
+                if attempt == 2:
+                    raise
+        raise WriteConflict("토픽의 최신 버전을 확인해 주세요.")
 
 
 class WikiIntegrationManager:
@@ -139,30 +162,36 @@ class WikiIntegrationManager:
         storage,
         topic_repository: TopicMetadataRepository,
         clock: Callable[[], datetime.datetime],
+        writer=None,
     ):
         self.storage = storage
         self.topic_repository = topic_repository
         self.clock = clock
         self.resources = ResourceCopyExecutor(storage)
-        self.journal = JournalWriteExecutor(storage)
-        self.topics = TopicSynthesisExecutor(storage, topic_repository)
+        self.writer = writer
+        self.journal = JournalWriteExecutor(storage, writer)
+        self.topics = TopicSynthesisExecutor(storage, topic_repository, writer)
 
-    def commit(self, command: KnowledgeCommitCommand) -> KnowledgeCommitResult:
-        plan = build_commit_plan(command, self.clock())
+    def commit(self, command: KnowledgeCommitCommand, timestamp=None) -> KnowledgeCommitResult:
+        plan = build_commit_plan(command, timestamp or self.clock())
         try:
             self.storage.makedirs(plan.qa_bundle_dir)
         except Exception as error:
             raise StorageOperationException(f"저장소 디렉토리 생성 실패: {error}") from error
         content, sidecars, resource_detail = self.resources.execute(plan)
         journal_path = self.journal.execute(plan, content)
-        topic_path, topic_detail = self.topics.execute(plan)
+        try:
+            topic_path, topic_detail = self.topics.execute(plan)
+        except Exception:
+            # The journal was durably saved. It must still be indexed independently.
+            topic_path, topic_detail = None, " · 토픽 저장 실패. 저널에서 내용을 확인해 주세요"
         written = normalize_written_paths((*sidecars, journal_path, *([topic_path] if topic_path else [])))
         return KnowledgeCommitResult(
             qa_file_path=journal_path,
             topic_file_path=topic_path,
             all_resources=plan.resources,
             written_paths=written,
-            details=f"Q&A 저널 작성{topic_detail}{resource_detail} 완료",
+            details=f"저널 저장 완료{topic_detail}{resource_detail}",
         )
 
     def commit_knowledge(
@@ -170,18 +199,22 @@ class WikiIntegrationManager:
         topic_name: str = None, topic_update_text: str = None,
         image_paths: list[str] = None, resource_paths: list[str] = None,
         resource_summaries: list[dict[str, Any]] = None,
-        visibility: str = "public",
+        visibility: str = "private", source: str = "agent-commit", extra: dict = None,
+        record_id=None, timestamp=None,
     ) -> dict[str, Any]:
         summaries = tuple(
             ResourceSummary.from_mapping(item)
             for item in (resource_summaries or []) if item.get("file_path")
         )
+        if not title.strip() or len(title) > 300 or not content.strip():
+            raise ValueError("제목은 300자 이내로 입력하고 본문을 작성해 주세요.")
         return self.commit(KnowledgeCommitCommand(
             title=title, description=description, tags=tuple(tags or ()), content=content,
             topic_name=topic_name, topic_update_text=topic_update_text,
             image_paths=tuple(image_paths or ()), resource_paths=tuple(resource_paths or ()),
             resource_summaries=summaries, visibility=visibility,
-        )).to_dict()
+            source=source, extra=extra or {}, **({"record_id": record_id} if record_id else {}),
+        ), timestamp).to_dict()
 
 
 class KnowledgeCommitCoordinator:
@@ -189,7 +222,13 @@ class KnowledgeCommitCoordinator:
         self.manager = manager
         self.queue = queue
 
-    def commit(self, **kwargs) -> dict[str, Any]:
+    def commit(self, *, client_request_id=None, **kwargs) -> dict[str, Any]:
+        writer = self.manager.writer
+        if client_request_id is not None and writer:
+            record_id, timestamp, receipt = writer.reserve(client_request_id, kwargs)
+            if receipt:
+                return receipt | {"idempotent_replay": True}
+            kwargs.update(record_id=record_id, timestamp=timestamp)
         result = self.manager.commit_knowledge(**kwargs)
         paths = result["written_paths"]
         indexing = {"status": "skipped", "indexed_files": [], "retry_targets": []}
@@ -205,4 +244,7 @@ class KnowledgeCommitCoordinator:
                 "status": "queued", "indexed_files": [], "retry_targets": [],
                 "queued_files": paths,
             }
-        return result | {"indexing": indexing}
+        result["indexing"] = indexing
+        if client_request_id is not None and writer:
+            writer.complete(client_request_id, result)
+        return result

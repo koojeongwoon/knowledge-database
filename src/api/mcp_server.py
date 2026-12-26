@@ -377,10 +377,12 @@ def commit_new_knowledge(
     content: str, 
     topic_name: Optional[str] = None, 
     topic_update_text: Optional[str] = None,
-    visibility: Optional[str] = "private"
+    visibility: Optional[str] = "private",
+    client_request_id: Optional[str] = None,
 ) -> str:
     """
-    새롭게 습득하거나 정리된 지식을 로컬 QA 저널(qa/)에 파일로 기록하고,
+    지식을 개인 QA 저널(qa/)에 기록합니다. 재시도할 때는 같은 client_request_id를 사용합니다.
+    저널은 항상 비공개입니다. 공개할 토픽 문구를 사용자가 확인한 경우에만 visibility=public을 선택합니다.
     선택적으로 기존 공통 개념 토픽(topics/) 문서에 누적 합성한 뒤
     실제로 작성한 마크다운 파일만 비동기 인덱싱 큐에 등록합니다.
     """
@@ -393,7 +395,7 @@ def commit_new_knowledge(
             content=content,
             topic_name=topic_name,
             topic_update_text=topic_update_text,
-            visibility=visibility
+            visibility=visibility, client_request_id=client_request_id,
         )
     )
 

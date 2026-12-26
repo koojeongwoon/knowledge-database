@@ -33,10 +33,13 @@ def _validate_url(url: str) -> str:
 
 
 class InboxService:
-    def __init__(self, owner_id: str):
+    def __init__(self, owner_id: str, storage=None):
+        self._provided = storage
         self.owner_id = owner_id
 
     def _storage(self):
+        if self._provided is not None:
+            return self._provided
         service = UserSettingsService()
         try:
             runtime_config = service.get_storage_runtime_config(self.owner_id)
@@ -73,7 +76,10 @@ class InboxService:
         path = self._metadata_path(item_id)
         if not storage.exists(path):
             raise FileNotFoundError(item_id)
-        return json.loads(storage.read_text(path))
+        item = json.loads(storage.read_text(path))
+        if item.get("id") != item_id:
+            raise ValueError("수집함 항목과 파일 ID가 일치하지 않습니다.")
+        return item
 
     def add_link(self, url: str, title: Optional[str] = None, note: Optional[str] = None) -> Dict[str, Any]:
         safe_url = _validate_url(url)
@@ -188,7 +194,8 @@ class InboxService:
         if item.get("type") != "file" or not item.get("storage_path"):
             raise ValueError("파일 Inbox 항목이 아닙니다.")
         expected_prefix = f"{INBOX_ROOT}/{item_id}/content/"
-        if not item["storage_path"].startswith(expected_prefix):
+        if (not item["storage_path"].startswith(expected_prefix)
+                or item["storage_path"] != posixpath.normpath(item["storage_path"].replace("\\", "/"))):
             raise ValueError("올바르지 않은 파일 경로입니다.")
         return item, self._storage().read_bytes(item["storage_path"])
 
@@ -200,7 +207,8 @@ class InboxService:
             raise ValueError("지원하지 않는 Inbox 항목입니다.")
 
         expected_prefix = f"{INBOX_ROOT}/{item_id}/content/"
-        if not item["storage_path"].startswith(expected_prefix):
+        if (not item["storage_path"].startswith(expected_prefix)
+                or item["storage_path"] != posixpath.normpath(item["storage_path"].replace("\\", "/"))):
             raise ValueError("올바르지 않은 파일 경로입니다.")
         if int(item.get("size") or 0) > MAX_MCP_READ_BYTES:
             return {"item": item, "content_status": "too_large", "content": None}
@@ -218,4 +226,8 @@ class InboxService:
             content = self._storage().read_text(item["storage_path"])
         except UnicodeDecodeError:
             return {"item": item, "content_status": "invalid_text", "content": None}
+        if len(content.encode("utf-8")) > MAX_MCP_READ_BYTES:
+            return {"item":item,"content_status":"too_large","content":None}
+        if not content.strip() or "\x00" in content:
+            return {"item":item,"content_status":"invalid_text","content":None}
         return {"item": item, "content_status": "available", "content": content}

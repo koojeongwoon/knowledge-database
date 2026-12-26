@@ -1,8 +1,3 @@
-const style = document.createElement("link");
-style.rel = "stylesheet";
-style.href = "/settings/assets/feedback.css";
-document.head.append(style);
-
 const byId = id => document.getElementById(id);
 const headers = {"Content-Type": "application/json"};
 
@@ -21,6 +16,7 @@ function msg(text, error = false) {
 
 function highlightQuery(text, query) {
   if (!text) return "";
+  text = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   if (!query) return text;
   const words = query.split(/\s+/).filter(w => w.length > 1);
   if (!words.length) return text;
@@ -36,12 +32,12 @@ function existingFeedback(event, path) {
 function determineBadge(result) {
   const sources = result.search_sources || [];
   const kind = result.retrieval_kind || "direct";
-  if (kind === "graph") return { text: "연관 지식 확장 (Graph)", cls: "badge-graph" };
+  if (kind === "graph") return { text: "관계 확장", cls: "badge-graph" };
   if (sources.includes("vector") && sources.includes("keyword")) {
-    return { text: "복합 적중 (단어+의미)", cls: "badge-both" };
+    return { text: "단어·의미", cls: "badge-both" };
   }
-  if (sources.includes("vector")) return { text: "문맥/의미 유사 (Vector)", cls: "badge-vector" };
-  if (sources.includes("keyword")) return { text: "단어 일치 (Keyword)", cls: "badge-lexical" };
+  if (sources.includes("vector")) return { text: "의미 유사", cls: "badge-vector" };
+  if (sources.includes("keyword")) return { text: "단어 일치", cls: "badge-lexical" };
   return { text: "검색 적중", cls: "badge-lexical" };
 }
 
@@ -57,11 +53,11 @@ function renderResult(event, result, index) {
 
   // Header: Path + Source Badge + Full View Link
   const header = el("div", "path-header");
-  const title = el("a", "path-title doc-link", `${result.rank || index + 1}. ${result.file_path}`);
+  const title = el("a", "path-title doc-link", `${result.rank || index + 1}. ${result.title || result.file_path.split("/").at(-1)}`);
   title.target = "_blank";
   const snippetText = (result.matched_chunk_preview || "").slice(0, 80);
   title.href = `/documents?path=${encodeURIComponent(result.file_path)}&highlight=${encodeURIComponent(snippetText)}&q=${encodeURIComponent(event.query_text)}`;
-  title.title = "새 탭에서 문서 전문 열기 (적중 위치로 이동)";
+  title.title = result.file_path;
 
   const badgeInfo = determineBadge(result);
   const badge = el("span", `source-badge ${badgeInfo.cls}`, badgeInfo.text);
@@ -78,16 +74,16 @@ function renderResult(event, result, index) {
 
   // Quick 1-Touch Action Buttons
   const evalRow = el("div", "quick-eval-row");
-  evalRow.append(el("span", "quick-eval-label", "문서 판정:"));
+  evalRow.append(el("span", "quick-eval-label", "문서 판정"));
 
   const btnGroup = el("div", "eval-btn-group");
   const fieldName = `eval-type-${event.search_id}-${index}`;
 
   const options = [
-    { val: "match", label: "🎯 정확함 (정답)", cls: "chip-match", checked: grade === 3 && !isOutdated },
-    { val: "partial", label: "🤏 부분 일치 (참고)", cls: "chip-partial", checked: (grade === 2 || grade === 1) && !isOutdated },
-    { val: "outdated", label: "⏰ 오래됨/구버전", cls: "chip-outdated", checked: isOutdated },
-    { val: "irrelevant", label: "❌ 전혀 아님 (오답)", cls: "chip-irrelevant", checked: grade === 0 },
+    { val: "match", label: "정확함", cls: "chip-match", checked: grade === 3 && !isOutdated },
+    { val: "partial", label: "부분 일치", cls: "chip-partial", checked: (grade === 2 || grade === 1) && !isOutdated },
+    { val: "outdated", label: "오래됨", cls: "chip-outdated", checked: isOutdated },
+    { val: "irrelevant", label: "관련 없음", cls: "chip-irrelevant", checked: grade === 0 },
   ];
 
   options.forEach(opt => {
@@ -106,6 +102,7 @@ function renderResult(event, result, index) {
   // Short Note / Replacement input
   const noteInput = el("input", "eval-comment-input");
   noteInput.dataset.role = "result-notes";
+  noteInput.setAttribute("aria-label","판정 메모와 대체할 문서 경로");
   noteInput.placeholder = "메모 또는 정답 문서 경로가 있다면 입력 (선택)";
   noteInput.value = feedback?.notes || feedback?.preferred_replacement_path || "";
   row.append(noteInput);
@@ -138,9 +135,14 @@ function render(events) {
       el("p", "review-meta", `${new Date(event.created_at).toLocaleString()} · ${event.result_count || (event.returned_results || []).length}개 문서 검색됨`),
     );
 
-    const graphLink = el("a", "review-graph-link", "🕸️ 검색 그래프 보기");
+    const graphLink = el("a", "review-graph-link", "검색 그래프 보기");
     graphLink.href = `/search-feedback/${encodeURIComponent(event.search_id)}`;
-    graphLink.target = "_blank";
+    graphLink.addEventListener("click", () => {
+      fetch(`/api/search-feedback/${encodeURIComponent(event.search_id)}/behavior`, {
+        method: "POST", headers, keepalive: true,
+        body: JSON.stringify({action: "follow_graph", file_path: null, position: null}),
+      }).catch(() => {});
+    });
     cardHeader.append(metaWrap, graphLink);
     card.append(cardHeader);
 
@@ -158,9 +160,9 @@ function render(events) {
     const satGroup = el("div", "eval-btn-group");
     const satName = `overall-sat-${event.search_id}`;
     [
-      { val: "satisfied", label: "👍 전체 만족", cls: "chip-match", checked: event.satisfaction === "satisfied" },
-      { val: "partial", label: "🤔 보통 / 애매함", cls: "chip-partial", checked: event.satisfaction === "partial" },
-      { val: "dissatisfied", label: "👎 불만족", cls: "chip-irrelevant", checked: event.satisfaction === "dissatisfied" },
+      { val: "satisfied", label: "전체 만족", cls: "chip-match", checked: event.satisfaction === "satisfied" },
+      { val: "partial", label: "보통", cls: "chip-partial", checked: event.satisfaction === "partial" },
+      { val: "dissatisfied", label: "불만족", cls: "chip-irrelevant", checked: event.satisfaction === "dissatisfied" },
     ].forEach(opt => {
       const label = el("label", `eval-chip ${opt.cls}`);
       const radio = el("input");
@@ -177,7 +179,7 @@ function render(events) {
     noAnswerCheck.type = "checkbox";
     noAnswerCheck.dataset.role = "no-answer";
     noAnswerCheck.checked = !!event.expected_no_answer;
-    noAnswerLabel.append(noAnswerCheck, document.createTextNode("🚫 지식베이스에 답이 없는 질문임"));
+    noAnswerLabel.append(noAnswerCheck, document.createTextNode("저장한 자료에 답이 없는 질문"));
 
     overallRow.append(satGroup, noAnswerLabel);
     footer.append(overallRow);

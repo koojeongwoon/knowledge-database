@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 검토함</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="spread">
+        <div>
+          <p class="eyebrow">REVIEW</p>
+          <h1>검토함</h1>
+          <p class="intro">달라진 내용과 근거를 비교하고, 어떤 기록을 남길지 결정하세요.</p>
+        </div>
+        <button class="action" id="reload">새로고침</button>
+      </header>
+      <div id="notice" class="notice" role="status"></div>
+      <div id="review-filter" class="actions"></div>
+      <div id="items" class="stack" aria-live="polite">
+        <p class="blank">검토할 항목을 불러오는 중입니다.</p>
+      </div>
+    </main>
+    <script src="/settings/assets/reader.js" defer></script>
+    <script src="/settings/assets/review.js" defer></script>
+  </body>
+</html>

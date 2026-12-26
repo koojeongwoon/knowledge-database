@@ -5,19 +5,17 @@ from src.api.decorators import tool_wrapper, with_fresh_user_settings
 from src.api.exceptions import (
     WikiBaseException,
     InvalidArgumentException,
-    DatabaseException,
 )
 from src.api.handlers.learning import LearningCandidateCommitHandler, LearningSessionApiHandler
 from src.api.handlers.knowledge import KnowledgeCommitApiHandler
 from src.api.handlers.indexing import IndexingRetryApiHandler, IndexingRunApiHandler
 from src.api.handlers.retrieval import RetrievalApiHandler
 from src.api.handlers.support import BaselineApiHandler, InboxApiHandler, SearchFeedbackApiHandler
-from src.core.config import EMBEDDING_PROVIDER, EMBEDDING_DIM
 from src.core.config import current_user_config
 from src.core.database.factory import DatabaseManager
 from src.core.logging.audit import log_audit  # 감사 로거 유틸 임포트
 from src.indexing.composition import create_wiki_indexer
-from src.indexing.domain.embedding import FakeEmbeddingService, BGEM3EmbeddingService
+from src.indexing.composition import create_embedding_service as _embedding_service
 from src.retrieval.composition import create_wiki_searcher
 from src.retrieval.domain.formatter import format_retrieved_documents
 from src.retrieval.feedback import SearchFeedbackService
@@ -53,17 +51,6 @@ def retrieve_wiki_knowledge(query: str, limit: int = 5) -> str:
         formatter=format_retrieved_documents,
         audit=log_audit,
     ).search(query, limit, user_id, owner_id)
-
-
-def _embedding_service():
-    if EMBEDDING_PROVIDER == "broker":
-        from src.indexing.infrastructure.broker_embedding import create_user_embedding_service
-        return create_user_embedding_service(dimension=EMBEDDING_DIM)
-    if EMBEDDING_PROVIDER == "openai":
-        raise RuntimeError("Direct OpenAI embedding credentials are retired; use EMBEDDING_PROVIDER=broker")
-    if EMBEDDING_PROVIDER == "bge-m3":
-        return BGEM3EmbeddingService()
-    return FakeEmbeddingService(dimension=EMBEDDING_DIM)
 
 
 def _baseline_context():
@@ -110,8 +97,7 @@ def search_wiki_knowledge_baseline(query: str, release_id: str, limit: int = 5) 
         raise InvalidArgumentException("검색 쿼리(query)는 비어 있을 수 없습니다.")
     if limit < 1 or limit > 20:
         raise InvalidArgumentException("limit은 1 이상 20 이하여야 합니다.")
-    owner_id = _authenticated_owner("기준본은 인증된 사용자만 사용할 수 있습니다.")
-    return _baseline_handler().search(owner_id, DatabaseManager(), query, release_id, limit)
+    return _baseline_handler().search(query, release_id, limit)
 
 
 @tool_wrapper
@@ -421,7 +407,9 @@ def commit_wiki_knowledge(
     image_paths: List[str] = None, 
     resource_paths: List[str] = None, 
     resource_summaries: List[Dict[str, Any]] = None,
-    visibility: str = "private"
+    visibility: str = "private",
+    client_request_id: Optional[str] = None,
+    learning_context: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """
     새로운 지식을 qa/ 저널 마크다운 문서로 영속화하고, 선택적으로 주제별 토픽(topics/) 문서를 누적 업데이트합니다.
@@ -441,6 +429,7 @@ def commit_wiki_knowledge(
         user_id=user_id, title=title, description=description, tags=tags, content=content,
         topic_name=topic_name, topic_update_text=topic_update_text, image_paths=image_paths,
         resource_paths=resource_paths, resource_summaries=resource_summaries, visibility=visibility,
+        client_request_id=client_request_id, learning_context=learning_context,
     )
 
 

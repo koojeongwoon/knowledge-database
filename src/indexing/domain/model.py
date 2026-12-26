@@ -88,12 +88,12 @@ class Chunk:
     def to_dict(self) -> Dict[str, Any]:
         """딕셔너리 직렬화 변환"""
         normalized_path = self.file_path.replace("\\", "/").lstrip("/")
-        if normalized_path.startswith("qa/"):
+        if not normalized_path.startswith("topics/"):
             visibility = "private"
         else:
-            visibility = self.raw_frontmatter.get("visibility", "public") if isinstance(self.raw_frontmatter, dict) else "public"
+            visibility = self.raw_frontmatter.get("visibility") if isinstance(self.raw_frontmatter, dict) else None
         if visibility not in ("public", "private"):
-            visibility = "public"
+            visibility = "private"
         return {
             "file_path": self.file_path,
             "chunk_index": self.chunk_index,

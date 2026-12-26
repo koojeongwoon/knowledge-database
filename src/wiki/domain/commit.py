@@ -1,6 +1,7 @@
 import datetime
 import posixpath
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import uuid4
 from typing import Any, Mapping, Sequence
 
 from src.wiki.domain.synthesis import slugify
@@ -48,7 +49,10 @@ class KnowledgeCommitCommand:
     image_paths: tuple[str, ...] = ()
     resource_paths: tuple[str, ...] = ()
     resource_summaries: tuple[ResourceSummary, ...] = ()
-    visibility: str = "public"
+    visibility: str = "private"
+    record_id: str = field(default_factory=lambda: uuid4().hex)
+    source: str = "agent-commit"
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,10 +86,11 @@ class KnowledgeCommitResult:
 def build_commit_plan(
     command: KnowledgeCommitCommand, timestamp: datetime.datetime,
 ) -> KnowledgeCommitPlan:
-    title_slug = slugify(command.title) or "qa-journal"
+    title_slug = slugify(command.title)[:80] or "qa-journal"
     date_part = timestamp.strftime("%Y-%m-%d")
     time_part = timestamp.strftime("%H%M")
-    bundle = posixpath.join("qa", date_part, f"{time_part}-{title_slug}")
+    stem = f"{time_part}-{title_slug}-{command.record_id}"
+    bundle = posixpath.join("qa", date_part, stem)
     summary_paths = tuple(summary.file_path for summary in command.resource_summaries)
     resources = tuple(dict.fromkeys(
         (*command.image_paths, *command.resource_paths, *summary_paths)
@@ -94,7 +99,7 @@ def build_commit_plan(
         command=command,
         timestamp=timestamp,
         qa_bundle_dir=bundle,
-        qa_file_path=posixpath.join(bundle, f"{time_part}-{title_slug}.md"),
+        qa_file_path=posixpath.join(bundle, f"{stem}.md"),
         resources=resources,
         resource_summaries=command.resource_summaries,
     )

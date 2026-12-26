@@ -14,6 +14,7 @@ class KnowledgeCommitApiHandler:
         topic_name: Optional[str], topic_update_text: Optional[str],
         image_paths: Optional[List[str]], resource_paths: Optional[List[str]],
         resource_summaries: Optional[List[Dict[str, Any]]], visibility: str,
+        client_request_id: str | None = None, learning_context: dict | None = None,
     ) -> Dict[str, Any]:
         # Guardrail 검증 및 살균
         guard_content = validate_prompt_safety(content)
@@ -32,6 +33,8 @@ class KnowledgeCommitApiHandler:
                 topic_name=topic_name, topic_update_text=topic_update_text,
                 image_paths=image_paths, resource_paths=resource_paths,
                 resource_summaries=resource_summaries, visibility=visibility,
+                client_request_id=client_request_id,
+                **({"extra":learning_context,"source":"learning"} if learning_context else {}),
             )
             self.audit(
                 action="KNOWLEDGE_COMMIT", status="SUCCESS", user_id=user_id,

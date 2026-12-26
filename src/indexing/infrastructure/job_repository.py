@@ -1,4 +1,5 @@
 from typing import Any, Dict, List
+from uuid import uuid4
 
 
 class IndexingJobRepository:
@@ -14,7 +15,10 @@ class IndexingJobRepository:
         from src.core.config import current_user_config
 
         config = current_user_config.get() or {}
-        return config.get("user_id", "SYSTEM")
+        owner = config.get("user_id")
+        if not owner or owner == "SYSTEM":
+            raise ValueError("색인 요청에 소유자가 필요합니다.")
+        return owner
 
     def initialize(self) -> None:
         from src.core.database.migrations import run_database_migrations
@@ -36,21 +40,23 @@ class IndexingJobRepository:
                 ) VALUES (%s, %s, 'pending', 0, NULL, NULL, CURRENT_TIMESTAMP)
                 ON CONFLICT (owner_id, file_path) DO UPDATE SET
                     status = 'pending',
+                    claim_token = NULL,
                     attempts = 0,
                     last_error = NULL,
                     next_retry_at = NULL,
                     updated_at = CURRENT_TIMESTAMP;
             """, [(owner_id, path) for path in dict.fromkeys(file_paths)])
 
-    def complete(self, file_paths: List[str], owner_id: str = None) -> None:
+    def complete(self, file_paths: List[str], owner_id: str, claim_token: str) -> int:
         if not file_paths:
-            return
-        owner_id = owner_id or self._get_owner_id()
+            return 0
         with self.db_manager.cursor() as cur:
             cur.execute(
-                "DELETE FROM knowledge_indexing_jobs WHERE owner_id = %s AND file_path = ANY(%s);",
-                (owner_id, file_paths),
+                """DELETE FROM knowledge_indexing_jobs WHERE owner_id = %s AND file_path = ANY(%s)
+                   AND status='processing' AND claim_token=%s""",
+                (owner_id, file_paths, claim_token),
             )
+            return cur.rowcount
 
     def start(self, file_paths: List[str], owner_id: str = None) -> None:
         if not file_paths:
@@ -63,7 +69,7 @@ class IndexingJobRepository:
                 WHERE owner_id = %s AND file_path = ANY(%s);
             """, (owner_id, file_paths))
 
-    def fail(self, file_paths: List[str], error: str, owner_id: str = None) -> None:
+    def fail(self, file_paths: List[str], error: str, owner_id: str, claim_token: str) -> None:
         if not file_paths:
             return
         owner_id = owner_id or self._get_owner_id()
@@ -81,8 +87,9 @@ class IndexingJobRepository:
                             ELSE INTERVAL '2 hours'
                         END,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE owner_id = %s AND file_path = ANY(%s);
-            """, (error[:4000], owner_id, file_paths))
+                WHERE owner_id = %s AND file_path = ANY(%s)
+                  AND status='processing' AND claim_token=%s;
+            """, (error[:4000], owner_id, file_paths, claim_token))
 
     def claim(self, limit: int = 100, force: bool = False, owner_id: str = None) -> List[Dict[str, str]]:
         self.initialize()
@@ -96,6 +103,8 @@ class IndexingJobRepository:
             params.append(self.MAX_ATTEMPTS)
         params.append(limit)
 
+        claim_token = str(uuid4())
+        params.append(claim_token)
         query = f"""
             WITH claimed AS (
                 SELECT id
@@ -112,7 +121,7 @@ class IndexingJobRepository:
                 LIMIT %s
             )
             UPDATE knowledge_indexing_jobs AS jobs
-            SET status = 'processing', updated_at = CURRENT_TIMESTAMP
+            SET status = 'processing', updated_at = CURRENT_TIMESTAMP, claim_token=%s
             FROM claimed
             WHERE jobs.id = claimed.id
             RETURNING jobs.owner_id, jobs.file_path;
@@ -120,7 +129,7 @@ class IndexingJobRepository:
         with self.db_manager.transaction() as cur:
             cur.execute(query, tuple(params))
             return [
-                {"owner_id": row[0], "file_path": row[1]}
+                {"owner_id": row[0], "file_path": row[1], "claim_token": claim_token}
                 for row in cur.fetchall()
             ]
 
