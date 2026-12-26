@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki API 키 관리</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+    <link rel="stylesheet" href="/settings/assets/dashboard.css" />
+  </head>
+  <body>
+    <main class="shell dashboard-shell">
+      <header class="dashboard-header">
+        <div>
+          <p class="eyebrow">LLM-WIKI</p>
+          <h1>API 키 관리</h1>
+          <p class="intro">
+            이 키로 지식베이스의 웹 API를 호출할 수 있습니다. 브라우저에서만 사용한다면 키를 발급할 필요가
+            없습니다.
+          </p>
+        </div>
+      </header>
+      <section class="summary-grid" aria-label="서비스 요약">
+        <article class="summary-card">
+          <span>활성 API 키</span>
+          <strong id="key-count">—</strong>
+        </article>
+        <article class="summary-card">
+          <span>Tools Gateway용 MCP 엔드포인트</span>
+          <strong class="endpoint">{{mcp_endpoint}}</strong>
+          <p class="endpoint-note">
+            MCP 요청에는 게이트웨이 위임 토큰이 필요합니다. 아래 발급한 API 키로는 직접 연결할 수 없습니다.
+          </p>
+        </article>
+      </section>
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <span>01</span>
+            <h2>API 키</h2>
+          </div>
+          <button id="open-create" class="primary compact" type="button">새 키 발급</button>
+        </div>
+        <p class="hint">키 원문은 발급 직후 한 번만 표시됩니다. 안전한 곳에 복사해 두세요.</p>
+        <div id="key-message" class="message" role="status" aria-live="polite"></div>
+        <div id="key-list" class="key-list"></div>
+      </section>
+    </main>
+    <dialog id="create-dialog">
+      <form id="create-form" method="dialog" class="dialog-card">
+        <div class="section-heading">
+          <div>
+            <span>NEW</span>
+            <h2>API 키 발급</h2>
+          </div>
+          <button id="close-create" class="icon-button" type="button" aria-label="닫기">×</button>
+        </div>
+        <label for="key-name">키 이름</label>
+        <input id="key-name" maxlength="100" placeholder="예: 개인 기록 도구" required />
+        <label for="validity-days">유효 기간</label>
+        <select id="validity-days">
+          <option value="30">30일</option>
+          <option value="90">90일</option>
+          <option value="365" selected>1년</option>
+          <option value="1095">3년</option>
+        </select>
+        <div id="create-message" class="message" role="status"></div>
+        <button id="create-button" class="primary" type="submit">발급하기</button>
+      </form>
+    </dialog>
+    <dialog id="secret-dialog">
+      <div class="dialog-card">
+        <div class="section-heading">
+          <div>
+            <span>READY</span>
+            <h2>키가 발급되었습니다</h2>
+          </div>
+        </div>
+        <p class="hint warning">이 창을 닫으면 키 원문을 다시 확인할 수 없습니다.</p>
+        <div class="secret-box">
+          <code id="plain-key"></code>
+          <button id="copy-key" class="secondary" type="button">복사</button>
+        </div>
+        <div id="copy-message" class="message" role="status"></div>
+        <button id="close-secret" class="primary" type="button">복사 완료</button>
+      </div>
+    </dialog>
+    <script src="/settings/assets/keys.js" defer></script>
+  </body>
+</html>

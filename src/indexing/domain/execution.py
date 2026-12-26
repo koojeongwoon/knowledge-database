@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from contextvars import ContextVar
 from enum import Enum
 from typing import TypedDict
 
@@ -9,7 +10,14 @@ class FileIndexingOutcome(str, Enum):
     FAILED = "failed"
 
 
-class IndexingStats(TypedDict):
+active_claim: ContextVar[str | None] = ContextVar("indexing_claim", default=None)
+
+
+class FailureDetails(TypedDict, total=False):
+    failed_paths: list[str]
+
+
+class IndexingStats(FailureDetails):
     created: int
     updated: int
     deleted: int

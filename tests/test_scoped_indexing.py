@@ -92,7 +92,9 @@ class ScopedIndexingTests(unittest.TestCase):
 
         stats = self.indexer.run_indexing(file_paths=["topics/removed.md"])
 
-        self.indexer.repository.delete_document.assert_called_once_with("topics/removed.md")
+        self.indexer.repository.delete_document.assert_called_once_with(
+            "topics/removed.md", observed=self.indexer.repository.observe_document.return_value,
+        )
         self.indexer.repository.get_all_file_hashes.assert_not_called()
         shadow.delete_safely.assert_called_once_with("topics/removed.md")
         self.assertEqual(stats["deleted"], 1)
@@ -262,7 +264,7 @@ class ScopedIndexingTests(unittest.TestCase):
         self.indexer.embedding_service.embed_batch.return_value = [[0.1, 0.2]]
         self.indexer.topic_metadata = {}
         order = []
-        repo.replace_document.side_effect = lambda *_args: order.append("direct")
+        repo.replace_document.side_effect = lambda *_args, **_kwargs: order.append("direct")
         shadow = MagicMock()
         def fail_shadow(*_args):
             order.append("ontology")

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 업무 기준본</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="spread">
+        <div>
+          <p class="eyebrow">BASELINES</p>
+          <h1>업무 기준본</h1>
+          <p class="intro">
+            업무에 쓸 문서를 버전별로 확정합니다. 이후 원문이 바뀌어도 확정한 내용은 유지됩니다.
+          </p>
+        </div>
+        <div class="actions">
+          <a class="action" href="/baselines">전체 목록</a>
+          <button type="button" class="action solid" id="new-draft">＋ 초안 만들기</button>
+        </div>
+      </header>
+      <div id="notice" class="notice" role="status"></div>
+      <section id="releases" class="stack" aria-live="polite">
+        <p class="blank">기준본을 불러오는 중입니다.</p>
+      </section>
+    </main>
+    <script src="/settings/assets/baselines.js" defer></script>
+  </body>
+</html>

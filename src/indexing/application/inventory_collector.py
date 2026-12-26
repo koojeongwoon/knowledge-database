@@ -17,17 +17,23 @@ class IndexingInventoryCollector:
     storage: BaseStorageManager
     parser: MarkdownParser
 
-    def collect(self, file_paths: Sequence[str]) -> IndexingInventory:
+    def collect(self, file_paths: Sequence[str], *, failed_paths=None) -> IndexingInventory:
         documents = []
         for file_path in file_paths:
-            content = self.storage.read_text(file_path)
-            parsed = self.parser(content, file_path)
+            try:
+                content = self.storage.read_text(file_path)
+                parsed = self.parser(content, file_path)
+            except Exception:
+                if failed_paths is None:
+                    raise
+                failed_paths.append(file_path)
+                continue
             frontmatter = parsed.get("frontmatter", {})
             documents.append(
                 InventoryDocument(
                     file_path=file_path,
                     content_hash=parsed["content_hash"],
-                    title=frontmatter.get("title", ""),
+                    title=str(frontmatter.get("title") or ""),
                     source_path=frontmatter.get("source_path"),
                     doc_type=frontmatter.get("type"),
                 )

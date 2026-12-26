@@ -460,7 +460,8 @@ class LearningSessionRepository:
             cur.execute("""
                 UPDATE knowledge_learning_knowledge_candidates
                 SET status = 'committing', updated_at = CURRENT_TIMESTAMP
-                WHERE candidate_id = %s AND owner_id = %s AND status = 'approved'
+                WHERE candidate_id = %s AND owner_id = %s AND
+                    (status = 'approved' OR (status='committing' AND updated_at<now()-interval '15 minutes'))
                 RETURNING candidate_id, session_id, candidate_type, title, description, tags,
                           content, topic_name, topic_update_text, evidence_refs, content_hash, status,
                           qa_file_path, topic_file_path

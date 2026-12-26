@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 자료 관리</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="spread">
+        <div>
+          <p class="eyebrow">DATA</p>
+          <h1>자료 관리</h1>
+          <p class="intro">저장된 원문과 검색 색인을 점검하고 개인 백업을 관리합니다.</p>
+        </div>
+        <a class="action" href="/settings">설정으로</a>
+      </header>
+      <div id="notice" class="notice" role="status"></div>
+      <div class="stack">
+        <section class="panel stack">
+          <div class="spread">
+            <h2>검색 준비 상태</h2>
+            <button class="action small" id="refresh-jobs">새로고침</button>
+          </div>
+          <div id="readiness" class="actions"></div>
+          <div id="jobs" class="rows"></div>
+        </section>
+        <section class="panel stack">
+          <h2>기존 자료 점검</h2>
+          <p class="subtle">
+            내가 연결한 저장소에서 원문과 색인 해시, 공개 범위, 첨부 누락을 확인합니다. 점검 중에는 파일이나
+            소유자를 변경하지 않습니다. 공유 토픽에 개인 기록이 섞였는지 직접 확인하세요.
+          </p>
+          <div class="actions">
+            <button id="inspect" class="action solid">원문과 색인 점검</button>
+            <button id="inspect-releases" class="action">확정본 검증</button>
+          </div>
+          <div id="impact" class="stack" aria-live="polite"></div>
+        </section>
+        <section class="panel stack">
+          <h2>개인 백업과 복구</h2>
+          <p class="subtle">
+            문서와 참조 첨부, 수집함, 버전·학습·검토·검색 이력, 기준본 파일과 사용 기록을 ZIP으로 만듭니다.
+            API 키와 저장소 접속 정보는 제외합니다. 개인 내용이 들어 있으니 안전한 장소에 보관하세요.
+          </p>
+          <div><a class="action" download href="/api/library/backup">개인 백업 ZIP 받기</a></div>
+          <form id="check-backup" class="form-stack">
+            <label class="field">
+              <span>검사할 개인 백업 ZIP</span>
+              <input type="file" name="file" accept=".zip" required />
+            </label>
+            <p class="subtle">
+              최대 50,000개 파일, 압축 해제 후 1 GiB까지 검사합니다. 해시를 대조하고 현재 자료와의 차이를 보여
+              줍니다. 이력은 비교용으로 제공하며 DB에 덮어쓰지 않습니다.
+            </p>
+            <button class="action solid" type="submit">백업 검사</button>
+          </form>
+          <div id="checked" class="stack" aria-live="polite"></div>
+        </section>
+      </div>
+    </main>
+    <script src="/settings/assets/data.js" defer></script>
+  </body>
+</html>
