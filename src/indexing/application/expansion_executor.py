@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -39,6 +40,7 @@ class DocumentExpansionExecutor:
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
             futures = (
                 executor.submit(
+                    copy_context().run,
                     self.expander.expand_batch,
                     title,
                     description,

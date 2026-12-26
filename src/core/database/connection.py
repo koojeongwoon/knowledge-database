@@ -1,11 +1,13 @@
-import psycopg
-import time
+import atexit
 import logging
 import uuid
 from contextlib import contextmanager
-from typing import Generator, Any
-from psycopg_pool import ConnectionPool, PoolTimeout
+from threading import Lock
+from typing import Any, Generator
+
+import psycopg
 from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
 
 from src.core.config import DATABASE_URL, DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS
 from src.core.database.base import BaseDatabaseManager
@@ -14,6 +16,7 @@ logger = logging.getLogger("database_pool")
 
 # 글로벌 커넥션 풀 선언 (Lazy Initialization)
 _connection_pool = None
+_pool_lock = Lock()
 _VECTOR_REGISTERED_ATTR = "_knowledge_vector_registered"
 
 
@@ -30,17 +33,23 @@ def _configure_connection(conn) -> None:
 
 def get_connection_pool() -> ConnectionPool:
     global _connection_pool
-    if _connection_pool is None:
-        logger.info(f"Initializing psycopg_pool.ConnectionPool (min={DB_MIN_CONNECTIONS}, max={DB_MAX_CONNECTIONS})")
-        _connection_pool = ConnectionPool(
-            conninfo=DATABASE_URL,
-            min_size=DB_MIN_CONNECTIONS,
-            max_size=DB_MAX_CONNECTIONS,
-            timeout=3.0,
-            configure=_configure_connection,
-            open=True
-        )
-    return _connection_pool
+    with _pool_lock:
+        if _connection_pool is None:
+            logger.info(
+                "Initializing psycopg_pool.ConnectionPool (min=%d, max=%d)",
+                DB_MIN_CONNECTIONS, DB_MAX_CONNECTIONS,
+            )
+            _connection_pool = ConnectionPool(
+                conninfo=DATABASE_URL,
+                min_size=DB_MIN_CONNECTIONS,
+                max_size=DB_MAX_CONNECTIONS,
+                timeout=3.0,
+                configure=_configure_connection,
+                open=True,
+            )
+            # Join worker threads before interpreter finalization, including short-lived CLI runs.
+            atexit.register(_connection_pool.close)
+        return _connection_pool
 
 
 class PostgresDatabaseManager(BaseDatabaseManager):

@@ -26,8 +26,11 @@ class VisibilityPolicyTests(unittest.TestCase):
         chunk = _chunk("qa/2026-07-16/note.md", {"visibility": "public"})
         self.assertEqual(chunk.to_dict()["visibility"], "private")
 
-    def test_topics_remain_public_by_default(self):
-        self.assertEqual(_chunk("topics/indexing.md", {}).to_dict()["visibility"], "public")
+    def test_only_explicit_public_topics_are_shared(self):
+        for visibility in (None, "invalid", "private"):
+            self.assertEqual(_chunk("topics/indexing.md", {"visibility": visibility}).to_dict()["visibility"], "private")
+        self.assertEqual(_chunk("topics/indexing.md", {}).to_dict()["visibility"], "private")
+        self.assertEqual(_chunk("topics/indexing.md", {"visibility":"public"}).to_dict()["visibility"], "public")
 
     def test_non_qa_private_frontmatter_is_preserved(self):
         chunk = _chunk("topics/private-topic.md", {"visibility": "private"})

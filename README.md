@@ -2,6 +2,8 @@
 
 LLM-Wiki는 Markdown 지식과 첨부 자료를 사용자별 S3/R2에 저장하고, PostgreSQL FTS와 pgvector로 검색하며, MCP를 통해 검색·기록·학습·업무 기준본 관리를 제공하는 멀티테넌트 지식베이스입니다.
 
+개인 화면은 `/dashboard`에서 시작합니다. [지식 관리 사용법과 적용 순서](docs/workspace/README.md)에 화면 예시, 기존 자료 점검, 복구 범위와 검증 방법을 정리했습니다.
+
 이 문서는 처음 연결하는 사용자부터 운영자까지 실제로 사용할 수 있도록 다음 내용을 설명합니다.
 
 - 설치, 설정, 서버 실행, MCP 연결
@@ -43,7 +45,7 @@ MCP client / Browser
 - 원본 저장소: 사용자별 S3 또는 R2. 로컬 fallback은 없습니다.
 - 검색 인덱스: PostgreSQL FTS와 pgvector.
 - 소유권: 인증으로 결정된 `owner_id`를 서버에서 강제합니다.
-- 공개 범위: `public` 또는 현재 사용자의 `private` 문서만 일반 검색합니다.
+- 개인 저널은 항상 비공개입니다. 다른 사람의 자료 중에는 공개로 명시한 토픽만 일반 검색에 포함됩니다.
 - 기준본: 별도 디렉터리와 별도 DB 테이블을 사용하며 일반 검색에서 제외합니다.
 
 ## 빠른 시작
@@ -86,6 +88,8 @@ AUTH_TOKEN_ISSUER=https://auth.snappytory.com/t/ten_9664c024babc4110
 
 ### 3. 마이그레이션과 서버 실행
 
+기존 버전 29 환경은 서비스 시작 전 [읽기 전용 영향 보고서](scripts/knowledge-preflight.sql)를 확인하세요. 서버도 시작 시 마이그레이션을 실행합니다. 31번은 기존 기준본의 BM25 인덱스를 다시 만듭니다. [적용 순서와 복구 조건](docs/workspace/README.md#rollout)을 먼저 확인하세요.
+
 ```bash
 uv run python main.py migrate
 uv run python -m src.api.mcp_server
@@ -126,7 +130,7 @@ https://knowledge.lynply.com/settings
 
 설정 화면에서 다음 값을 등록합니다.
 
-- OpenAI API key
+- LLM 추론 모델과 Credential Broker 연결 상태
 - storage type: `s3` 또는 `r2`
 - S3-compatible endpoint URL
 - bucket name
@@ -135,33 +139,13 @@ https://knowledge.lynply.com/settings
 
 비밀값은 `SETTINGS_ENCRYPTION_KEY`로 암호화되어 저장되며 조회 API에 원문으로 반환되지 않습니다. 설정 저장 후 해당 사용자 storage cache만 무효화됩니다.
 
-### 5. Knowledge API key 발급
+### 5. 웹 API 키 발급
 
-`/dashboard`에서 MCP용 API key를 발급합니다. 평문 key는 생성 직후에만 표시되므로 안전한 비밀 저장소에 보관합니다.
+브라우저는 로그인 세션을 사용합니다. 개인 도구에서 `/api/library/*`를 직접 호출하려면 **설정 → MCP 연결 · API 키 관리**(`/settings/keys`)에서 발급한 키를 `Authorization: Bearer` 헤더로 보냅니다. 키 원문은 발급 직후 한 번만 표시됩니다. 사용하지 않는 키는 이 화면에서 폐기합니다.
 
-MCP 요청에는 다음 header가 필요합니다.
+### 6. MCP 연결 확인
 
-```http
-Authorization: Bearer YOUR_KNOWLEDGE_API_KEY
-```
-
-### 6. MCP 클라이언트 연결
-
-```json
-{
-  "mcpServers": {
-    "llm-wiki": {
-      "type": "http",
-      "url": "https://mcp.lynply.com/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_KNOWLEDGE_API_KEY"
-      }
-    }
-  }
-}
-```
-
-연결 뒤 `search_wiki_knowledge`를 호출해 인증·DB·embedding 설정을 함께 확인합니다.
+`POST /mcp`는 [인증 미들웨어](src/api/middleware.py)에서 [Tools Gateway의 위임 토큰](src/api_keys/auth.py)을 검사합니다. 웹 API 키로 MCP 주소를 직접 호출할 수 없습니다. 게이트웨이에 연결한 계정으로 `search_wiki_knowledge`를 실행해 권한과 검색 결과를 확인합니다. 게이트웨이가 접근할 서비스 주소는 설정의 키 관리 화면에서 확인할 수 있습니다.
 
 ## 핵심 워크플로
 
@@ -182,9 +166,10 @@ Authorization: Bearer YOUR_KNOWLEDGE_API_KEY
 
 일반 검색은 다음 자료만 대상으로 합니다.
 
-- `public` 문서
-- 현재 사용자가 소유한 `private` 문서
-- 현재 live `qa/`, `topics/` corpus
+- 내 저널과 토픽 중 보관하지 않았고 현재 목록과 색인이 일치하는 문서
+- 다른 사용자가 명시적으로 공개한 토픽
+
+웹의 **내 자료**는 소유자 범위로 검색하며 색인 대기 중인 문서도 제목·본문·태그·별칭·경로에서 찾습니다. 다른 사람의 공개 토픽은 **공유 자료**에서 별도로 확인합니다.
 
 `baselines/`와 `baseline-drafts/`는 vector, keyword, graph 검색에서 모두 제외됩니다.
 
@@ -209,7 +194,9 @@ Authorization: Bearer YOUR_KNOWLEDGE_API_KEY
 3. 실제로 작성한 파일만 durable indexing queue에 등록합니다.
 4. 인덱싱은 비동기로 처리됩니다.
 
-topic도 함께 갱신하는 예시:
+같은 저장 요청의 재시도에는 같은 `client_request_id`를 전달합니다. 새 기록에는 새 ID를 씁니다. 같은 ID로 다른 내용을 요청하면 거부됩니다. 토픽을 함께 요청해도 개인 저널은 비공개입니다. 비공개 내용을 공개 토픽에 자동으로 추가하지 않습니다. 응답의 `topic_file_path`, `details`, `indexing`을 함께 확인하세요.
+
+토픽도 함께 갱신하는 예시
 
 ```json
 {
@@ -250,8 +237,8 @@ Inbox는 읽고 검토하기 전 자료를 보관하는 영역입니다. Inbox �
 
 ### 웹에서 파일 또는 링크 보관
 
-- `/inbox`에서 파일 업로드: 최대 25MB
-- `/inbox`에서 HTTP/HTTPS 링크 등록
+- `/inbox`에서 파일 업로드와 본문 붙여넣기를 지원합니다. 업로드는 최대 25 MiB이며 본문 학습에는 최대 2 MiB의 지원 텍스트 형식을 사용할 수 있습니다.
+- HTTP/HTTPS 링크는 URL과 메모만 보관합니다. 읽은 본문을 붙여넣고 검토해야 자료로 사용할 수 있습니다.
 - 파일명은 안전하게 정규화됩니다.
 - 링크에 user info가 포함된 URL은 거절합니다.
 
@@ -571,6 +558,7 @@ baselines/<name>/<version>/documents/<source_path>
 - `knowledge_baseline_drafts`
 - `knowledge_baseline_releases`
 - `knowledge_baseline_documents`
+- `knowledge_baseline_uses`와 `knowledge_baseline_exports`에 직접 입력한 사용 기록과 파일 내보내기를 따로 보관합니다.
 
 일반 `knowledge_documents` 검색은 기준본 디렉터리를 제외합니다. 기준본 검색은 인증된 `owner_id`와 명시한 `release_id`를 함께 강제합니다.
 
@@ -732,7 +720,7 @@ baselines/<name>/<version>/documents/<source_path>
 | `review_learning_knowledge_candidate` | `candidate_id`, `approved` | `note` |
 | `commit_learning_knowledge_candidate` | `candidate_id` | 없음 |
 | `submit_search_feedback` | `search_id` | relevance/no-answer/result/ontology 평가 필드 |
-| `commit_new_knowledge` | `title`, `description`, `tags`, `content` | `topic_name`, `topic_update_text`, `visibility=private` |
+| `commit_new_knowledge` | `title`, `description`, `tags`, `content` | `topic_name`, `topic_update_text`, `visibility=private`, `client_request_id` |
 | `run_database_indexing` | `file_paths` | 없음 |
 
 정확한 필드 순서는 `tests/test_mcp_tool_contract.py`, validation과 설명은 `src/api/mcp_server.py`를 기준으로 합니다.
@@ -743,14 +731,17 @@ baselines/<name>/<version>/documents/<source_path>
 
 | Path | 용도 |
 | --- | --- |
-| `/dashboard` | API key 관리 및 요약 |
-| `/settings` | 읽기 전용 사용자 설정 확인 |
-| `/settings/edit` | OpenAI/S3/R2 설정 수정 |
-| `/documents` | owner-scoped Knowledge 문서 탐색 |
-| `/inbox` | 파일·링크 보관 |
-| `/learning` | 학습 현황 dashboard |
+| `/dashboard` | 홈, 빠른 기록, 최근 문서, 오늘 할 일 |
+| `/documents` | 내 자료·공유 자료·보관함, 검색, 편집, 비교·복원, 관계도 |
+| `/inbox` | 파일·링크·본문 보관, 원문 확인과 검토 |
+| `/review` | 학습 후보, 문서 비교, 검토 기한, 기준본 변경, 색인 실패 |
+| `/learning` | 자료를 이용한 학습, 자기 진단, 복습과 현황 |
+| `/baselines` | 업무 기준본 초안, 확정, 비교, 사용과 내보내기 |
 | `/search-feedback` | 최근 검색과 명시적 평가 |
-| `/search-feedback/{search_id}` | 검색 graph 시각화와 결과 검토 |
+| `/search-feedback/{search_id}` | 검색 경로와 결과 검토 |
+| `/settings`, `/settings/edit` | 연결 정보 확인과 변경 |
+| `/settings/keys` | MCP 연결과 API 키 발급·폐기 |
+| `/settings/data` | 기존 자료 점검, 색인 재시도, 개인 백업·검사·선택 복구 |
 
 모든 화면은 세션 보호를 받으며 세션이 없거나 만료되면 `/login`으로 이동합니다. 만료된 cookie는 삭제됩니다.
 
@@ -765,6 +756,12 @@ baselines/<name>/<version>/documents/<source_path>
 | GET, PUT | `/api/settings` | 사용자 설정 조회·저장 |
 | GET, POST | `/api/keys` | API key 목록·생성 |
 | DELETE | `/api/keys/{key_id}` | 현재 auth subject의 key 폐기 |
+| GET | `/api/library/home`, `/search`, `/note`, `/graph` | 개인 자료 목록과 본문. 이하 같은 그룹은 `/api/library` 기준 |
+| POST, PUT | `/api/library/note` | 기록 생성, 예상 원문 해시를 대조한 편집 |
+| GET, POST | `/api/library/compare`, `/restore`, `/archive`, `/reindex` | 버전 비교와 문서 관리 |
+| GET, POST | `/api/library/inbox`, `/review`, `/study`, `/candidate` 하위 | 수집, 검토, 학습, 의사 결정 |
+| GET, POST | `/api/library/baselines` 하위 | 초안, 확정, 검증, 사용, 대상별 미리보기와 ZIP |
+| GET, POST | `/api/library/status`, `/inspect`, `/backup` 하위 | 자료 점검과 이동 |
 | GET | `/api/documents` | owner 문서 목록 |
 | GET | `/api/documents/{file_path}` | owner 문서 읽기 |
 | GET | `/api/inbox` | owner Inbox 목록 |
@@ -790,17 +787,15 @@ Markdown과 첨부 자산은 글 단위 폴더로 묶습니다.
 ```text
 qa/
 └── 2026-07-19/
-    └── 1430-kubernetes-setup/
-        ├── 1430-kubernetes-setup.md
+    └── 1430-kubernetes-setup-<record_id>/
+        ├── 1430-kubernetes-setup-<record_id>.md
         └── assets/
             ├── architecture.png
             └── architecture.png.md
 
 topics/
 └── Development/
-    ├── llm-wiki.md
-    └── archive/
-        └── llm-wiki_20260719_1430.md
+    └── llm-wiki.md
 ```
 
 예시 frontmatter:
@@ -814,9 +809,9 @@ visibility: private
 ---
 ```
 
-- `private`: 소유자만 검색. `commit_new_knowledge` 기본값.
-- `public`: 모든 인증 사용자가 검색 가능.
-- `qa/`, `topics/` 경로만으로 visibility가 결정되지는 않습니다.
+- `qa/` 아래의 개인 저널과 첨부는 비공개입니다. 같은 분에 같은 제목으로 두 번 기록해도 발급된 ID가 다릅니다.
+- `topics/` 문서는 머리말과 색인이 모두 `visibility: public`인 경우에만 로그인한 다른 사용자에게 보입니다. 공개 범위가 없거나 잘못된 경우 비공개로 다룹니다.
+- 편집 이력은 `knowledge_note_versions`에 이전 원문과 함께 보관합니다. 보관은 원문을 유지하고 검색에서 숨깁니다.
 
 ## 검색 파이프라인
 
@@ -913,7 +908,7 @@ Blind query, answer, prediction 파일은 Git ignore 대상입니다.
 
 Alembic이나 SQLAlchemy migration 대신 `src/core/database/migrations.py`의 버전 migration을 사용합니다. PostgreSQL advisory lock으로 여러 인스턴스의 동시 실행을 직렬화하고 `knowledge_schema_migrations`에 이력을 저장합니다.
 
-현재 migration은 1~19입니다.
+현재 스키마 버전은 31입니다.
 
 | 버전 | 내용 |
 | --- | --- |
@@ -936,23 +931,20 @@ Alembic이나 SQLAlchemy migration 대신 `src/core/database/migrations.py`의 �
 | 17 | ontology 검색 피드백 확장 |
 | 18 | immutable knowledge baseline draft/release/document |
 | 19 | 학습 차원·near/far 전이·힌트 지원 수준·독립 성공·메타인지 보정 증거 |
+| 20~21 | 모델·인증 방식과 사용자 모델 이름 |
+| 22 | pg_search BM25 색인 |
+| 23~26 | 임베딩 연결 구조 정리 및 이전 인증 정보 정리 |
+| 27~29 | IAM 사용자 상태와 서비스 이용 권한 반영 |
+| 30 | 문서 목록·이력, 저장 요청, 검토, 공개 검색 뷰와 색인 작업 식별자 |
+| 31 | 기준본 검토 원문, 버전 제약, 검색 키, 사용·내보내기 이력 |
 
 ## Kubernetes 배포
 
-배포 파일은 `k8s/`에 있습니다.
+운영 매니페스트는 별도 K3s 저장소의 `namespaces/llm-wiki`에서 관리합니다. 소스와 배포 변경은 각각 작업 브랜치에서 `staging`으로 PR을 열고 통합 검증 후 `staging`에서 `main`으로 릴리스합니다.
 
-- `k8s/configmap.yaml`: 비밀이 아닌 검색·Redis·서비스 설정
-- `k8s/mcp-deployment.yaml`: MCP와 Settings Web 애플리케이션
-- `k8s/mcp-secrets.yaml.example`: 실제 값이 없는 Secret key 구조
-- indexing worker/CronJob은 애플리케이션과 동일 image tag를 사용해야 합니다.
-
-운영 반영 순서:
-
-1. 테스트와 migration DDL 검증
-2. image build/import
-3. application과 indexing CronJob의 image tag 동기화
-4. rollout 확인
-5. `knowledge.lynply.com`과 `mcp.lynply.com/mcp` 외부 계약 확인
+1. [기존 자료 점검과 적용 순서](docs/workspace/README.md#rollout)에 따라 운영 스키마와 검색 범위를 확인하고 복구 시점을 확보합니다.
+2. 검증한 소스 트리에서 ARM64 이미지를 빌드합니다. 이미지 변경 제안에 웹·MCP 서버와 상주 색인 워커가 같은 이미지 다이제스트로 지정됐는지 확인합니다.
+3. 배포 변경을 릴리스한 뒤 Argo CD 동기화와 두 워크로드의 준비 상태를 확인합니다. 스키마, 기존 문서, 인증된 검색, 외부 서비스 응답을 배포 전과 대조합니다.
 
 실제 Secret manifest, `.env`, 감사 로그, blind answer는 커밋하지 않습니다.
 
@@ -962,7 +954,7 @@ Alembic이나 SQLAlchemy migration 대신 `src/core/database/migrations.py`의 �
 - `src/api/agent_tool.py`: MCP facade
 - `src/api/handlers/`: MCP 내부 use-case handler
 - `src/baselines/`: 기준본 준비·확정·검색·동시성/보상
-- `src/core/database/migrations.py`: migration 1~19
+- `src/core/database/migrations.py`: 마이그레이션 1~31
 - `src/core/storage/factory.py`: owner별 S3/R2 생성과 cache
 - `src/indexing/`: durable 증분 indexing
 - `src/learning/domain/`: 학습 상태 전이 규칙

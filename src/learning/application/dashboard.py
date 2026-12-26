@@ -54,6 +54,6 @@ class LearningDashboardService:
             "review_attempts_are_observed_actions": True,
             "independent_mastery_requires_no_support": True,
             "calibration_excludes_insufficient_evidence": True,
-            "notice": "LLM 판정은 흐름용 신호입니다. 독립 숙달률은 무힌트 mastered 기록이며, 외부 정답 라벨은 아닙니다.",
+            "notice": "힌트 없이 충분히 설명했다고 평가한 비율입니다. 자가 평가와 AI 튜터 판정 모두 실제 이해도와 다를 수 있습니다.",
         }
         return result

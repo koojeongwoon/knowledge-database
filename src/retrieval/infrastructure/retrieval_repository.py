@@ -3,6 +3,7 @@ import os
 import re
 from typing import Dict, List, Any
 
+from src.wiki.library_repository import check_owner
 from src.retrieval.domain.repository import BaseRetrievalRepository
 
 
@@ -17,13 +18,18 @@ def cosine_similarity(v1: List[float], v2: List[float]) -> float:
 
 class PostgresRetrievalRepository(BaseRetrievalRepository):
     """PostgreSQL 데이터베이스(pgvector 활용)를 타겟으로 지식 검색 및 RAG 문서를 조회하는 구체 인프라 구현체"""
-    def __init__(self, db_manager):
+    def __init__(self, db_manager, *, owner_only=False):
+        self.owner_only = owner_only
         self.db_manager = db_manager
 
     def _get_owner_id(self) -> str:
         from src.core.config import current_user_config
         config = current_user_config.get() or {}
-        return config.get("user_id", "SYSTEM")
+        return check_owner(config.get("user_id"))
+
+    def _access(self, alias="d."):
+        owned = f"{alias}owner_id = %s"
+        return owned if self.owner_only else f"({alias}explicitly_public OR {owned})"
 
     def keyword_search(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         owner_id = self._get_owner_id()
@@ -39,24 +45,24 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
 
         with self.db_manager.cursor() as cur:
             # BM25 전문 검색 (pg_search) 시도 후 미지원 시 기존 tsvector 폴백
-            sql_bm25 = """
+            sql_bm25 = f"""
             SELECT d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
                    d.content, d.parent_content, d.raw_frontmatter,
                    COALESCE(c.citation_count, 0) AS citation_count,
                    paradedb.score(d.id) AS rank
-            FROM knowledge_documents d
+            FROM knowledge_live_documents d
             LEFT JOIN knowledge_citations c ON d.file_path = c.file_path AND d.owner_id = c.owner_id
             WHERE d.id @@@ paradedb.parse(%s)
                   AND d.file_path NOT LIKE 'baselines/%%'
                   AND d.file_path NOT LIKE 'baseline-drafts/%%'
-                  AND ((d.visibility = 'public') OR (d.visibility = 'private' AND d.owner_id = %s))
+                  AND {self._access()}
             ORDER BY rank DESC
             LIMIT %s;
             """
             try:
                 cur.execute(sql_bm25, (search_query, owner_id, limit))
             except Exception:
-                sql_fallback = """
+                sql_fallback = f"""
                 SELECT d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
                        d.content, d.parent_content, d.raw_frontmatter,
                        COALESCE(c.citation_count, 0) AS citation_count,
@@ -64,12 +70,12 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                            to_tsvector('simple', coalesce(d.content, '') || ' ' || coalesce(d.title, '')),
                            to_tsquery('simple', %s)
                        ) AS rank
-                FROM knowledge_documents d
+                FROM knowledge_live_documents d
                 LEFT JOIN knowledge_citations c ON d.file_path = c.file_path AND d.owner_id = c.owner_id
                 WHERE to_tsvector('simple', coalesce(d.content, '') || ' ' || coalesce(d.title, '')) @@ to_tsquery('simple', %s)
                       AND d.file_path NOT LIKE 'baselines/%%'
                       AND d.file_path NOT LIKE 'baseline-drafts/%%'
-                      AND ((d.visibility = 'public') OR (d.visibility = 'private' AND d.owner_id = %s))
+                      AND {self._access()}
                 ORDER BY rank DESC
                 LIMIT %s;
                 """
@@ -90,14 +96,14 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
         embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
         
         with self.db_manager.cursor() as cur:
-            query = """
+            query = f"""
             SELECT 
                 d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags, d.content, d.parent_content, d.raw_frontmatter,
                 (1 - (d.embedding <=> %s)) AS similarity,
                 COALESCE(c.citation_count, 0) AS citation_count
-            FROM knowledge_documents d
+            FROM knowledge_live_documents d
             LEFT JOIN knowledge_citations c ON d.file_path = c.file_path AND d.owner_id = c.owner_id
-            WHERE ((d.visibility = 'public') OR (d.visibility = 'private' AND d.owner_id = %s))
+            WHERE {self._access()}
               AND d.file_path NOT LIKE 'baselines/%%'
               AND d.file_path NOT LIKE 'baseline-drafts/%%'
             ORDER BY d.embedding <=> %s ASC
@@ -119,13 +125,15 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
             
         owner_id = self._get_owner_id()
         with self.db_manager.cursor() as cur:
-            query_edges = """
+            query_edges = f"""
             SELECT target_topic, MAX(weight) as weight, ARRAY_AGG(DISTINCT source_path) AS source_paths
-            FROM knowledge_edges 
+            FROM knowledge_edges e
             WHERE source_path = ANY(%s)
               AND source_path NOT LIKE 'baselines/%%'
               AND source_path NOT LIKE 'baseline-drafts/%%'
-              AND ((visibility = 'public') OR (visibility = 'private' AND owner_id = %s))
+              AND EXISTS (SELECT 1 FROM knowledge_live_documents doc
+                          WHERE doc.file_path=e.source_path AND doc.owner_id=e.owner_id
+                            AND {self._access("doc.")})
             GROUP BY target_topic
             ORDER BY weight DESC
             LIMIT %s;
@@ -141,13 +149,13 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
             topics_lower = list(topic_to_weight.keys())
             path_patterns = [f"%/{topic}.md" for topic in topics_lower]
                 
-            query_docs = """
+            query_docs = f"""
             SELECT file_path, doc_type, title, description, tags, content, parent_content
-            FROM knowledge_documents
+            FROM knowledge_live_documents
             WHERE chunk_index = 0
               AND file_path NOT LIKE 'baselines/%%'
               AND file_path NOT LIKE 'baseline-drafts/%%'
-              AND ((visibility = 'public') OR (visibility = 'private' AND owner_id = %s))
+              AND {self._access("")}
               AND (
                 LOWER(title) = ANY(%s) OR
                 LOWER(file_path) LIKE ANY(%s)
@@ -177,7 +185,7 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
 
     def increment_citation_count(self, file_paths: List[str]) -> None:
         """RAG 검색 결과로 인용된 문서들의 인용 횟수를 1 증가시킵니다."""
-        if not file_paths:
+        if self.owner_only or not file_paths:
             return
             
         import datetime

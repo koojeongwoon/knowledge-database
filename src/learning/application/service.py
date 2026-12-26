@@ -79,7 +79,7 @@ class LearningPreparationService:
             if knowledge_context and "관련된 문서를 찾지 못했습니다" in knowledge_context:
                 knowledge_context = None
 
-        has_inbox = bool(inbox_sources)
+        has_inbox = any((item.get("content_excerpt") or "").strip() for item in inbox_sources)
         has_knowledge = bool(knowledge_context)
         if has_inbox and has_knowledge:
             effective_scope = "combined"
@@ -91,7 +91,9 @@ class LearningPreparationService:
             effective_scope = "none"
 
         warnings = []
-        if normalized_scope in ("inbox", "combined") and not has_inbox:
+        if any(not (item.get("content_excerpt") or "").strip() for item in inbox_sources):
+            warnings.append("본문 없는 링크·파일은 학습 근거에서 제외합니다. 자기 진단만 할 수 있습니다.")
+        if normalized_scope in ("inbox", "combined") and not inbox_sources:
             warnings.append("관련 Inbox 자료를 찾지 못했습니다.")
         if normalized_scope in ("knowledge", "combined") and not has_knowledge:
             warnings.append("관련 Knowledge 근거를 찾지 못했습니다.")
@@ -110,6 +112,7 @@ class LearningPreparationService:
             "duration_minutes": duration_minutes,
             "source_summary": {
                 "inbox_count": len(inbox_sources),
+                "readable_inbox_count": sum(bool((item["content_excerpt"] or "").strip()) for item in inbox_sources),
                 "knowledge_available": has_knowledge,
             },
             "inbox_sources": inbox_sources,

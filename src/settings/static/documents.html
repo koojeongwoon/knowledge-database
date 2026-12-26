@@ -1,1 +1,96 @@
-<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LLM-Wiki 문서</title><link rel="stylesheet" href="/settings/assets/settings.css"><link rel="stylesheet" href="/settings/assets/dashboard.css"><link rel="stylesheet" href="/settings/assets/documents.css"><script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script></head><body><main class="documents-shell"><nav class="top-nav"><a href="/dashboard">대시보드</a><a class="active" href="/documents">문서</a><a href="/settings">연결 설정</a><a href="/search-feedback">검색 평가</a></nav><header class="documents-header"><div><p class="eyebrow">MY KNOWLEDGE</p><h1>문서</h1><p class="intro">내 저장소의 QA와 토픽 Markdown을 읽습니다.</p></div><button id="logout-button" class="secondary" type="button">로그아웃</button></header><div id="message" class="message" role="status"></div><section class="documents-workspace"><aside class="document-sidebar"><label for="document-search">문서 검색</label><input id="document-search" type="search" placeholder="제목 또는 경로"><div id="document-count" class="document-count"></div><div id="document-list" class="document-list"></div></aside><article class="document-pane"><div id="document-meta" class="document-meta">왼쪽에서 문서를 선택하세요.</div><div id="document-content" class="markdown-body"><div class="empty-document"><strong>내 지식을 편하게 읽어보세요.</strong><span>QA 저널과 토픽 문서가 여기에 Markdown으로 표시됩니다.</span></div></div></article></section></main><script src="/settings/assets/documents.js" defer></script></body></html>
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LLM-Wiki 문서 · 내 지식</title>
+    <link rel="stylesheet" href="/settings/assets/settings.css" />
+    <link rel="stylesheet" href="/settings/assets/documents.css" />
+  </head>
+  <body>
+    <main class="library">
+      <header class="spread">
+        <div>
+          <p class="eyebrow">LIBRARY</p>
+          <h1>내 지식</h1>
+        </div>
+        <div class="actions">
+          <button class="action" id="map-open">문서 관계도</button>
+          <button class="action solid" id="quick">＋ 빠른 기록</button>
+        </div>
+      </header>
+      <div id="notice" class="notice" role="status"></div>
+      <section id="browser">
+        <div class="panel results">
+          <form id="find" role="search">
+            <label for="document-search">문서 검색</label>
+            <div class="search-row">
+              <input
+                id="document-search"
+                name="q"
+                type="search"
+                placeholder="제목, 내용, 태그, 경로"
+                maxlength="300"
+              />
+              <button type="submit" class="action solid">검색</button>
+            </div>
+            <div class="search-row">
+              <select aria-label="검색 범위" id="scope" name="scope">
+                <option value="mine">내 자료</option>
+                <option value="storage">저장소 원문</option>
+                <option value="shared">공유 자료</option>
+                <option value="archive">보관함</option>
+                <option value="inbox">수집함</option>
+                <option value="baselines">업무 기준본</option>
+              </select>
+              <select aria-label="문서 종류" id="section" name="section">
+                <option value="all">모든 종류</option>
+                <option value="qa">저널</option>
+                <option value="topics">토픽</option>
+              </select>
+            </div>
+            <label class="check">
+              <input id="semantic" type="checkbox" name="semantic" value="1" />
+              의미가 가까운 문서도 찾기
+            </label>
+          </form>
+          <div class="spread list-info">
+            <span id="document-count" role="status"></span>
+            <a id="browse-files" class="action quiet small" href="/documents?scope=storage" hidden>
+              저장소 원문 보기
+            </a>
+            <button type="button" id="no-result" class="action quiet small" hidden>찾는 답 없음</button>
+          </div>
+          <p id="file-info" class="subtle" hidden></p>
+          <div id="document-list" aria-label="검색 결과"></div>
+          <div class="spread" id="pages"></div>
+        </div>
+        <article class="panel reader" id="pane" tabindex="-1" aria-label="문서 내용">
+          <div class="spread" id="back-row">
+            <span id="preview-label" class="subtle" hidden>미리보기</span>
+            <button id="back" class="action quiet small">← 검색 목록</button>
+            <button id="open-editor" class="action small" hidden>편집</button>
+          </div>
+          <div id="document-content"></div>
+        </article>
+      </section>
+      <section id="map-panel" class="panel" hidden>
+        <div class="spread">
+          <h2>문서 관계도</h2>
+          <div class="actions">
+            <button class="action small" id="map-fit">화면 맞춤</button>
+            <button class="action small" id="map-close">목록으로</button>
+          </div>
+        </div>
+        <p class="subtle">
+          실선은 본문의 링크와 출처, 점선은 색인에서 찾은 관계 후보입니다. 문서를 선택하면 열립니다.
+        </p>
+        <div id="map"></div>
+        <div id="map-links"></div>
+      </section>
+    </main>
+    <script src="/settings/assets/cytoscape-3.34.0.min.js" defer></script>
+    <script src="/settings/assets/reader.js" defer></script>
+    <script src="/settings/assets/documents.js" defer></script>
+  </body>
+</html>

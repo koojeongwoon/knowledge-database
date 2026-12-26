@@ -23,7 +23,7 @@ EXPECTED_TOOLS = {
     "review_learning_knowledge_candidate": ["candidate_id", "approved", "note"],
     "commit_learning_knowledge_candidate": ["candidate_id"],
     "submit_search_feedback": ["search_id", "relevant_paths", "irrelevant_paths", "expected_no_answer", "missing_answer_path", "notes", "partially_relevant_paths", "satisfaction", "failure_reasons", "result_feedback", "expected_relations", "expected_graph_paths", "forbidden_paths", "expected_rule_types", "ontology_notes"],
-    "commit_new_knowledge": ["title", "description", "tags", "content", "topic_name", "topic_update_text", "visibility"],
+    "commit_new_knowledge": ["title", "description", "tags", "content", "topic_name", "topic_update_text", "visibility", "client_request_id"],
     "run_database_indexing": ["file_paths"],
 }
 
