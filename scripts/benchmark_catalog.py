@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 
 from src.core.database.migrations import run_database_migrations
 from src.library.catalog import search
+from src.retrieval.infrastructure.retrieval_repository import PostgresRetrievalRepository
 
 
 class Fixture:
@@ -32,13 +33,48 @@ class Fixture:
         with self.db.cursor(row_factory=dict_row) as cur:
             return cur.execute(query, args).fetchall()
 
+    def one(self, query, args):
+        return self.rows(query, args)[0]
+
+
+def timed(ws, repeats, **kwargs):
+    samples = []
+    for _ in range(repeats + 1):
+        start = perf_counter()
+        result = search(ws, **kwargs)
+        samples.append((perf_counter() - start) * 1000)
+        if result["warning"]:
+            raise RuntimeError(result["warning"])
+    return result, round(median(samples[1:]), 2)
+
+
+def measure_bm25(ws, size, repeats):
+    repository = PostgresRetrievalRepository(ws.db)
+    samples = []
+    with patch.object(repository, "_get_owner_id", return_value=ws.owner):
+        for _ in range(repeats + 1):
+            start = perf_counter()
+            rows = repository.keyword_search("commonterm", 20)
+            samples.append((perf_counter() - start) * 1000)
+            if len(rows) != min(20, size * 5):
+                raise RuntimeError("BM25 result count mismatch")
+    plan = ws.db.execute(
+        "EXPLAIN (ANALYZE, TIMING OFF) " + repository._bm25_sql(),
+        dict(query="commonterm", limit=20, probe=40, owner=ws.owner),
+        prepare=False,
+    )
+    details = [line.strip() for line, in plan
+               if any(label in line for label in ("Exec Method", "TopK Limit", "Heap Fetches"))]
+    print(json.dumps(dict(chunks=size * 5, bm25_ms=round(median(samples[1:]), 2), plan=details)), flush=True)
+
 
 def measure(ws, size, repeats, legacy):
     if legacy:
         ws.db.execute("""
             INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
                                               content_hash,chunk_index)
-            SELECT 'benchmark','topics/'||i,'note'||i,'topic','text',repeat('지식 검색 자료 ',30)
+            SELECT 'benchmark','topics/'||i,'note'||i,'topic','commonterm',repeat('지식 검색 자료 ',30)
+                   || '공통키워드'
                    || CASE WHEN i %% 1000=0 AND n=4 THEN '희귀단어' ELSE '' END,'hash',n
             FROM generate_series(1,%s) i CROSS JOIN generate_series(0,4) n
             ON CONFLICT DO NOTHING
@@ -47,21 +83,30 @@ def measure(ws, size, repeats, legacy):
     else:
         ws.db.execute("""
             INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash)
-            SELECT 'benchmark','topics/'||i,'note'||i,'{}',repeat('지식 검색 자료 ',150)
+            SELECT 'benchmark','topics/'||i,'note'||i,'{}',repeat('지식 검색 자료 ',150) || '공통키워드'
                    || CASE WHEN i %% 1000=0 THEN '희귀단어' ELSE '' END,'hash'
             FROM generate_series(1,%s) i ON CONFLICT DO NOTHING
         """, (size,))
         ws.db.execute("VACUUM ANALYZE knowledge_library_documents")
-    for query, count in [("", size), ("자료", size), ("희귀단어", size // 1000), ("미일치", 0)]:
-        samples = []
-        for _ in range(repeats + 1):
-            start = perf_counter()
-            result = search(ws, query=query)
-            samples.append((perf_counter() - start) * 1000)
-            if result["total"] != count or result["warning"]:
-                raise RuntimeError((query, count, result["total"], result["warning"]))
-        print(json.dumps(dict(documents=size, query=query, hits=count,
-                              median_ms=round(median(samples[1:]), 2)), ensure_ascii=False), flush=True)
+    for query, count in [("", size), ("자료", size), ("공통키워드", size),
+                         ("희귀단어", size // 1000), ("미일치", 0)]:
+        first, first_ms = timed(ws, repeats, query=query, include_total=False)
+        if (len(first["items"]) != min(20, count) or bool(first["next_cursor"]) != (count > 20)
+                or first["total"] != (count if count <= 20 else None)):
+            raise RuntimeError((query, "first page", count))
+        next_ms = None
+        if first["next_cursor"]:
+            second, next_ms = timed(ws, repeats, query=query, cursor=first["next_cursor"])
+            paths = {item["path"] for item in first["items"] + second["items"]}
+            if len(paths) != min(40, count) or not second["prev_cursor"]:
+                raise RuntimeError((query, "cursor", count))
+        total, count_ms = timed(ws, repeats, query=query, count_only=True)
+        if total["total"] != count:
+            raise RuntimeError((query, "count", count, total["total"]))
+        print(json.dumps(dict(documents=size, query=query, hits=count, first_ms=first_ms,
+                              next_ms=next_ms, count_ms=count_ms), ensure_ascii=False), flush=True)
+    if legacy:
+        measure_bm25(ws, size, repeats)
 
 
 def main():

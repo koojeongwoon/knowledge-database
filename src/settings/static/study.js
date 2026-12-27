@@ -69,7 +69,7 @@
       const query = input("query", "", "search");
       query.placeholder = "문서 제목 또는 태그";
       async function find() {
-        const results = await request(url("search", { q: query.value, size: 50 }));
+        const results = await request(url("search", { q: query.value, size: 50, include_total: false }));
         chosen.replaceChildren();
         if (p.get("path")) {
           const doc = await request(url("note", { path: p.get("path") }));

@@ -4,6 +4,8 @@ import logging
 import re
 from collections import defaultdict
 
+from src.library.catalog_query import SEMANTIC_LIMIT, CatalogQuery, position
+from src.library.pagination import Page
 from src.retrieval.composition import create_wiki_searcher
 from src.retrieval.feedback import SearchFeedbackService
 from src.settings.documents import normalize_document_path
@@ -24,7 +26,8 @@ def excerpt(body, terms, length=220, title=None):
     plain = re.sub(r"(?m)^#{1,6}\s+", "", body or "")
     plain = re.sub(r"!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", lambda m: m[2] or m[1], plain)
     plain = re.sub(r"\s+", " ", plain).strip()
-    match = next((plain.lower().find(t) for t in terms if t in plain.lower()), 0)
+    folded = plain.lower() if terms else ""
+    match = next((i for t in terms if (i := folded.find(t)) >= 0), 0)
     offset = max(0, match - 48)
     return (
         ("…" if offset else "")
@@ -39,79 +42,15 @@ def visibility(path, metadata):
 
 # Older installations have only the chunk table. Use all indexed sections for
 # legacy keyword matching, until the source has been read into the catalog.
+# Deduplicate identical section bytes. Only the first chunk position orders the preview.
 _LEGACY = """
     SELECT string_agg(p.parent_content,E'\\n\\n' ORDER BY p.idx) FROM (
-        SELECT parent_content, min(chunk_index) AS idx FROM knowledge_documents
+        SELECT parent_content COLLATE "C" AS parent_content, min(chunk_index) AS idx
+        FROM knowledge_documents
         WHERE owner_id=c.owner_id AND file_path=c.file_path AND content_hash=c.content_hash
-        GROUP BY parent_content
+        GROUP BY parent_content COLLATE "C"
     ) p
 """
-_OWN = """
-    SELECT c.*, NULL::int AS shared_id FROM knowledge_library_catalog c
-    WHERE c.owner_id=%s AND (c.archived_at IS NOT NULL)=%s
-"""
-# Keep bodies out of the window count and sort. Match each term in any
-# section of the same legacy revision, including sections beyond chunk zero.
-def _term_predicate(column, term, args):
-    if not re.search(r"[^\W_]{3}", term):
-        args.append(term)
-        return f"strpos({column},%s)>0"
-    literal = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-    args.append("%" + literal + "%")
-    return f"{column} LIKE %s ESCAPE '!'"
-
-
-def _personal_source(owner, archived, terms, matches):
-    args = [owner, archived]
-    catalog = " AND ".join(_term_predicate("search_text", term, args) for term in terms)
-    if matches:
-        catalog = f"({catalog}) OR file_path=ANY(%s::text[])"
-        args.append(list(matches))
-    source = f"""
-        SELECT owner_id,file_path,title,metadata,content_hash,updated_at,opened_at,archived_at,
-               NULL::int AS shared_id, NULL::text AS body
-        FROM knowledge_library_documents
-        WHERE owner_id=%s AND (archived_at IS NOT NULL)=%s AND ({catalog})
-    """
-    if archived:
-        return source, args
-
-    args.append(owner)
-    predicates = []
-    for term in terms:
-        # For short Korean terms a first-section hit avoids scanning sibling chunks.
-        if not re.search(r"[^\W_]{3}", term):
-            args.extend([term, term])
-            predicates.append("""(
-                strpos(knowledge_chunk_text(d.title,d.file_path,d.raw_frontmatter,d.parent_content),%s)>0
-                OR EXISTS (SELECT FROM knowledge_documents k WHERE k.owner_id=d.owner_id
-                    AND k.file_path=d.file_path AND k.content_hash=d.content_hash AND k.chunk_index<>0
-                    AND strpos(lower(k.title || ' ' || k.parent_content),%s)>0)
-            )""")
-            continue
-        args.append(owner)
-        text = "knowledge_chunk_text(title,file_path,raw_frontmatter,parent_content)"
-        predicate = _term_predicate(text, term, args)
-        predicates.append(f"""(d.file_path,d.content_hash) IN (
-            SELECT file_path,content_hash FROM knowledge_documents WHERE owner_id=%s AND {predicate}
-        )""")
-    legacy = " AND ".join(predicates)
-    if matches:
-        legacy = f"({legacy}) OR d.file_path=ANY(%s::text[])"
-        args.append(list(matches))
-    return source + f"""
-        UNION ALL
-        SELECT d.owner_id,d.file_path,d.title,d.raw_frontmatter,d.content_hash,d.updated_at,
-               NULL,NULL,NULL,d.parent_content
-        FROM knowledge_documents d
-        WHERE d.owner_id=%s AND d.chunk_index=0
-          AND (d.file_path LIKE 'qa/%%' OR d.file_path LIKE 'topics/%%')
-          AND NOT EXISTS (SELECT FROM knowledge_library_documents l
-                          WHERE l.owner_id=d.owner_id AND l.file_path=d.file_path)
-          AND ({legacy})
-    """, args
-
-
 _SHARED = """
     SELECT owner_id, file_path, coalesce(raw_frontmatter->>'title',title) AS title,
            jsonb_build_object('visibility','public','tags',tags,'description',description,
@@ -133,7 +72,7 @@ _JOINS = """
 """
 
 
-def _storage_page(ws, terms, section, page, size):
+def _storage_page(ws, terms, section, page, include_total, count_only):
     """List original keys on demand. No object reads, indexing, or projection writes."""
     paths = set()
     skipped = 0
@@ -152,28 +91,48 @@ def _storage_page(ws, terms, section, page, size):
                 continue
             paths.add(path)
     # Already archived notes remain accessible only from the archive.
-    rows = ws.rows(
-        f"""
-        SELECT p.path, c.title, c.updated_at, c.file_path IS NULL AS storage_only,
-               c.metadata->>'visibility' AS explicit_visibility, count(*) OVER() AS total,
-               count(*) FILTER (WHERE c.file_path IS NULL) OVER() AS unlisted, {_STATE}
-        FROM unnest(%s::text[]) AS p(path)
-        LEFT JOIN knowledge_library_catalog c ON c.file_path=p.path AND c.owner_id=%s
-        {_JOINS}
+    args = dict(paths=sorted(paths), owner=ws.owner, terms=terms)
+    source = """
+        FROM unnest(%(paths)s::text[]) AS p(path)
+        LEFT JOIN knowledge_library_catalog c ON c.file_path=p.path AND c.owner_id=%(owner)s
         WHERE c.archived_at IS NULL AND NOT EXISTS (
-            SELECT 1 FROM unnest(%s::text[]) AS term
+            SELECT 1 FROM unnest(%(terms)s::text[]) AS term
             WHERE strpos(lower(concat_ws(' ',p.path,c.title)),term)=0
         )
-        ORDER BY storage_only DESC, p.path DESC LIMIT %s OFFSET %s
-        """,
-        (sorted(paths), ws.owner, terms, size, (page - 1) * size),
+    """
+    counts = {"total": None, "unlisted": None}
+    if include_total or count_only:
+        counts = ws.one(f"""SELECT count(*) AS total,
+            count(*) FILTER (WHERE c.file_path IS NULL) AS unlisted {source}""", args)
+    if count_only:
+        return counts
+
+    seek = ""
+    if page.anchor:
+        args.update(only=page.anchor[0], path=page.anchor[1])
+        op = ">" if page.backwards else "<"
+        seek = f"AND ((c.file_path IS NULL),p.path) {op} (%(only)s,%(path)s)"
+    order = "ASC" if page.backwards else "DESC"
+    args.update(rows=page.size + 1, offset=page.offset)
+    offset = "OFFSET %(offset)s" if page.offset else ""
+    rows = ws.rows(
+        f"""
+        WITH selected AS (
+            SELECT p.path, c.title, c.updated_at, c.file_path IS NULL AS storage_only,
+                   c.metadata->>'visibility' AS explicit_visibility, c.owner_id, c.file_path,
+                   c.content_hash, c.archived_at
+            {source} {seek}
+            ORDER BY storage_only {order}, p.path {order} LIMIT %(rows)s {offset}
+        )
+        SELECT c.path,c.title,c.updated_at,c.storage_only,c.explicit_visibility,{_STATE}
+        FROM selected c {_JOINS} ORDER BY c.storage_only {order}, c.path {order}
+        """, args,
     )
-    total = rows[0]["total"] if rows else 0
-    unlisted = rows[0]["unlisted"] if rows else 0
-    for item in rows:
+    result = page.results(rows, lambda item: (item["storage_only"], item["path"]), counts["total"])
+    if counts["unlisted"] is None and result["total"] is not None:
+        counts["unlisted"] = sum(item["storage_only"] for item in result["items"])
+    for item in result["items"]:
         path = item["path"]
-        item.pop("total")
-        item.pop("unlisted")
         explicit = item.pop("explicit_visibility")
         item.update(
             title=item["title"] or path.rsplit("/", 1)[-1],
@@ -183,92 +142,77 @@ def _storage_page(ws, terms, section, page, size):
             visibility=None if item["storage_only"] else visibility(path, {"visibility": explicit}),
         )
     return {
-        "items": rows,
-        "page": page,
-        "size": size,
-        "total": total,
-        "unlisted": unlisted,
+        **result,
+        "unlisted": counts["unlisted"],
         "configured": True,
         "search_id": None,
         "warning": f"열 수 없는 경로 {skipped}건은 제외했습니다." if skipped else None,
     }
 
 
-def search(ws, *, query="", scope="mine", section="all", page=1, size=20, semantic=False, recent=False):
+def search(ws, *, query="", scope="mine", section="all", page=None, size=20, semantic=False,
+           recent=False, cursor=None, include_total=None, count_only=False):
     query = query.strip()
     terms = list(dict.fromkeys(query.lower().split()))
     if len(terms) > 20:
         raise ValueError("검색어는 20개 이하로 입력해 주세요.")
+    # Preserve totals for old numbered links and storage clients. Interactive
+    # clients opt out and request an exact count only when needed.
+    if include_total is None:
+        include_total = page is not None or (scope == "storage" and cursor is None)
+    context = [ws.owner, query, scope, section, semantic, recent]
     if scope == "storage":
-        return _storage_page(ws, terms, section, page, size)
+        navigation = Page.parse(size=size, page=page, cursor=cursor, context=context)
+        return _storage_page(ws, terms, section, navigation, include_total, count_only)
     matches, warning = {}, None
     if semantic and query and scope == "mine":
         try:
-            results = create_wiki_searcher(ws.db, ws.embeddings, owner_only=True).search(query, 20)
+            searcher = create_wiki_searcher(ws.db, ws.embeddings, owner_only=True)
+            results = searcher.search(query, SEMANTIC_LIMIT)
             matches = {item["file_path"]: item for item in results}
         except Exception as exc:
             logger.warning("Semantic retrieval unavailable (%s)", type(exc).__name__)
             warning = "의미 검색을 사용할 수 없어 제목·본문·태그·경로에서 찾았습니다."
-    shared = scope == "shared"
-    source = _SHARED if shared else _OWN
-    args = [ws.owner] if shared else [ws.owner, scope == "archive"]
-    personal_search = bool(terms) and not shared
-    if personal_search:
-        source, args = _personal_source(ws.owner, scope == "archive", terms, matches)
-    filters = []
-    if section in ("qa", "topics"):
-        filters.append("starts_with(c.file_path,%s)")
-        args.append(section + "/")
-    if shared and terms:
-        # Do not use LIKE for user input. %, _ and quotes must be literal.
-        filters.append("""(c.file_path=ANY(%s::text[]) OR NOT EXISTS (
-            SELECT 1 FROM unnest(%s::text[]) AS term WHERE
-            strpos(lower(concat_ws(' ', c.title,c.file_path,c.metadata->>'tags',c.metadata->>'aliases',
-                   c.metadata->>'description',c.metadata->>'conclusion',c.metadata->>'conditions',c.body)),term)=0
-            AND NOT EXISTS(SELECT 1 FROM knowledge_documents k WHERE k.owner_id=c.owner_id
-              AND k.file_path=c.file_path AND k.content_hash=c.content_hash
-              AND strpos(lower(concat_ws(' ',k.title,k.parent_content)),term)>0)))""")
-        args.extend([list(matches), terms])
-    condition = " AND ".join(filters) or "TRUE"
-    priority = ""
-    if terms:
-        priority = """(lower(c.title)=%s) DESC, (strpos(lower(c.title),%s)>0) DESC,
-                      array_position(%s::text[],c.file_path) NULLS LAST,"""
-        args.extend([query.lower(), query.lower(), list(matches)])
-    order = "c.opened_at DESC NULLS LAST," if recent else ""
-    preview = (
-        f"""CASE WHEN NOT EXISTS(SELECT FROM knowledge_library_documents l
-        WHERE l.owner_id=c.owner_id AND l.file_path=c.file_path) THEN coalesce(({_LEGACY}),c.body)
-        ELSE c.body END"""
-        if terms or shared
-        else "c.body"
-    )
-    if personal_search:
-        preview = f"""coalesce((SELECT l.body FROM knowledge_library_documents l
-                       WHERE l.owner_id=c.owner_id AND l.file_path=c.file_path),({_LEGACY}),c.body)"""
+    navigation = Page.parse(size=size, page=page, cursor=cursor, context=[*context, list(matches)])
+    plan = CatalogQuery(ws.owner, scope, section, query, terms, matches, recent)
+    total = None
+    if count_only or include_total:
+        total = ws.one(*plan.count_sql())["total"]
+        if count_only:
+            return {"total": total, "warning": warning}
+    prefix, ordering, args = plan.page_sql(navigation)
+    preview = "c.body"
+    if scope == "shared":
+        # Projected public notes preview the first published section only.
+        # Never hydrate shared results from the owner's private catalog body.
+        preview = f"""CASE WHEN EXISTS (
+            SELECT FROM knowledge_library_documents l
+            WHERE l.owner_id=c.owner_id AND l.file_path=c.file_path
+        ) THEN c.body ELSE coalesce(({_LEGACY}),c.body) END"""
+    elif terms:
+        preview = f"CASE WHEN c.chunk_id IS NULL THEN c.body ELSE coalesce(({_LEGACY}),c.body) END"
     rows = ws.rows(
         f"""
-        WITH selected AS ({source}), page AS (
-            SELECT c.*,count(*) OVER() AS total FROM selected c WHERE {condition}
-            ORDER BY {priority} {order} c.updated_at DESC,c.file_path,c.shared_id
-            LIMIT %s OFFSET %s
-        )
+        {prefix}
         SELECT c.file_path AS path, c.title,c.metadata,c.content_hash,c.opened_at,c.updated_at,
-               c.total,c.shared_id,{preview} AS preview,{_STATE}
+               c.title_rank,c.semantic_rank,c.opened_key,c.updated_key,
+               c.shared_id,{preview} AS preview,{_STATE}
         FROM page c {_JOINS}
-        ORDER BY {priority} {order} c.updated_at DESC,c.file_path,c.shared_id
-    """,
-        [*args, size, (page - 1) * size, *(args[-3:] if terms else [])],
+        ORDER BY {ordering}
+        """, args,
     )
-    total = rows[0]["total"] if rows else 0
+    result = navigation.results(rows, position, total)
     feedback = []
-    for row in rows:
-        row.pop("total")
+    for row in result["items"]:
+        for key in ("title_rank", "semantic_rank", "opened_key", "updated_key"):
+            row.pop(key)
         fm = row.pop("metadata") or {}
         item = matches.get(row["path"], {})
         text = row.pop("preview")
-        if item and not any(t in text.lower() for t in terms):
-            text = item.get("matched_chunk_preview") or item.get("content") or text
+        if item:
+            folded = text.lower()
+            if not any(t in folded for t in terms):
+                text = item.get("matched_chunk_preview") or item.get("content") or text
         row.update(
             tags=strings(fm.get("tags")),
             aliases=strings(fm.get("aliases")),
@@ -296,10 +240,7 @@ def search(ws, *, query="", scope="mine", section="all", page=1, size=20, semant
             logger.warning("Search feedback unavailable (%s)", type(exc).__name__)
             warning = (warning or "") + " 이번 검색은 평가 이력을 기록하지 못했습니다."
     return {
-        "items": rows,
-        "total": total,
-        "page": page,
-        "size": size,
+        **result,
         "warning": warning,
         "search_id": search_id,
         "configured": ws.configured,
