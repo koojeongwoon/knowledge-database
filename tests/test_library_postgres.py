@@ -1012,3 +1012,24 @@ def test_catalog_literal_terms_legacy_sections_and_generated_text(library, clien
         """, (library.owner, library.owner))
     matches = client.get("search", params={"q": "first second"}).json()
     assert [row["path"] for row in matches["items"]] == ["qa/legacy.md"]
+
+
+def test_topic_batch_is_idempotent_and_repairs_changed_metadata(library):
+    from src.indexing.domain.inventory import TopicSyncCommand
+    from src.indexing.infrastructure.indexing_repository import PostgresIndexingRepository
+
+    repo = PostgresIndexingRepository(library.db)
+    a = TopicSyncCommand("a", "first", "topics/first/a.md")
+    b = TopicSyncCommand("b", "first", "topics/first/b.md")
+    moved = TopicSyncCommand("a", "last", "topics/last/a.md")
+    sql = """SELECT topic_name,category,file_path,xmin::text FROM knowledge_topics
+             WHERE owner_id=%s ORDER BY topic_name"""
+    repo.upsert_topics([a, b])
+    before = library.rows(sql, (library.owner,))
+    assert len(before) == 2
+    repo.upsert_topics([a, b])
+    assert library.rows(sql, (library.owner,)) == before
+    repo.upsert_topics([a, b, moved])
+    after = library.rows(sql, (library.owner,))
+    assert after[0][:3] == ("a", "last", moved.file_path)
+    assert after[1] == before[1]

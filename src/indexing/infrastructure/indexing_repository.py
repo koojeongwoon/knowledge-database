@@ -2,6 +2,7 @@ import json
 from typing import Dict, List, Any, Iterator
 
 from src.indexing.domain.execution import active_claim
+from src.indexing.domain.inventory import TopicSyncCommand
 from src.wiki.library_repository import check_owner, check_projection, project_document, projection_hash
 from src.indexing.domain.repository import BaseIndexingRepository
 
@@ -188,17 +189,29 @@ class PostgresIndexingRepository(BaseIndexingRepository):
             cur.execute("DELETE FROM knowledge_edges WHERE source_path = %s AND owner_id = %s;", (file_path, owner_id))
 
     def upsert_topic(self, topic_name: str, category: str, file_path: str):
+        self.upsert_topics([TopicSyncCommand(topic_name, category, file_path)])
+
+    def upsert_topics(self, commands: list[TopicSyncCommand]) -> None:
+        if not commands:
+            return
         owner_id = self._get_owner_id()
+        # Match the previous ordered writes when different directories reuse a slug.
+        by_name = {item.topic_name: item for item in commands}
         with self.db_manager.cursor() as cur:
-            query = """
-            INSERT INTO knowledge_topics (topic_name, category, file_path, owner_id, updated_at)
-            VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
-            ON CONFLICT (owner_id, topic_name) DO UPDATE SET
-                category = EXCLUDED.category,
-                file_path = EXCLUDED.file_path,
-                updated_at = CURRENT_TIMESTAMP;
-            """
-            cur.execute(query, (topic_name, category, file_path, owner_id))
+            cur.execute("""
+                INSERT INTO knowledge_topics AS t (topic_name,category,file_path,owner_id)
+                SELECT i.name,i.category,i.path,%s
+                FROM unnest(%s::text[],%s::text[],%s::text[]) AS i(name,category,path)
+                WHERE NOT EXISTS (
+                    SELECT FROM knowledge_topics old WHERE old.owner_id=%s
+                    AND old.topic_name=i.name AND old.category=i.category AND old.file_path=i.path
+                )
+                ORDER BY i.name
+                ON CONFLICT (owner_id,topic_name) DO UPDATE SET
+                    category=excluded.category, file_path=excluded.file_path, updated_at=CURRENT_TIMESTAMP
+                WHERE (t.category,t.file_path) IS DISTINCT FROM (excluded.category,excluded.file_path)
+            """, (owner_id, list(by_name), [c.category for c in by_name.values()],
+                  [c.file_path for c in by_name.values()], owner_id))
 
     def get_topic_by_name(self, topic_name: str) -> Any:
         owner_id = self._get_owner_id()
