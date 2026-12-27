@@ -1033,3 +1033,20 @@ def test_topic_batch_is_idempotent_and_repairs_changed_metadata(library):
     after = library.rows(sql, (library.owner,))
     assert after[0][:3] == ("a", "last", moved.file_path)
     assert after[1] == before[1]
+
+
+def test_legacy_preview_deduplicates_exact_sections_in_first_chunk_order(library, client):
+    path = "topics/preview-" + uuid4().hex + ".md"
+    with library.db.cursor() as cur:
+        cur.executemany("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                                             chunk_index,content_hash,raw_frontmatter,visibility)
+            VALUES (%s,%s,'목차','topic','child',%s,%s,'v','{"visibility":"public"}','public')
+        """, [(library.owner, path, text, index) for index, text in
+              [(3, "가"), (1, "가"), (0, "한글"), (2, "가"), (4, "끝")]])
+    personal = client.get("search", params={"q": "한글 끝"}).json()
+    assert personal["items"][0]["snippet"] == "한글 가 가 끝"
+    headers = {"Authorization": "preview-visitor"}
+    item = client.get("search", params={"scope": "shared", "q": path}, headers=headers).json()["items"][0]
+    assert item["snippet"] == personal["items"][0]["snippet"]
+    assert client.get(f"shared/{item['shared_id']}", headers=headers).json()["body"] == "한글\n\n가\n\n가\n\n끝"

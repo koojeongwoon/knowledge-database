@@ -24,7 +24,8 @@ def excerpt(body, terms, length=220, title=None):
     plain = re.sub(r"(?m)^#{1,6}\s+", "", body or "")
     plain = re.sub(r"!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", lambda m: m[2] or m[1], plain)
     plain = re.sub(r"\s+", " ", plain).strip()
-    match = next((plain.lower().find(t) for t in terms if t in plain.lower()), 0)
+    folded = plain.lower() if terms else ""
+    match = next((i for t in terms if (i := folded.find(t)) >= 0), 0)
     offset = max(0, match - 48)
     return (
         ("…" if offset else "")
@@ -39,11 +40,13 @@ def visibility(path, metadata):
 
 # Older installations have only the chunk table. Use all indexed sections for
 # legacy keyword matching, until the source has been read into the catalog.
+# Deduplicate identical section bytes. Only the first chunk position orders the preview.
 _LEGACY = """
     SELECT string_agg(p.parent_content,E'\\n\\n' ORDER BY p.idx) FROM (
-        SELECT parent_content, min(chunk_index) AS idx FROM knowledge_documents
+        SELECT parent_content COLLATE "C" AS parent_content, min(chunk_index) AS idx
+        FROM knowledge_documents
         WHERE owner_id=c.owner_id AND file_path=c.file_path AND content_hash=c.content_hash
-        GROUP BY parent_content
+        GROUP BY parent_content COLLATE "C"
     ) p
 """
 _OWN = """
