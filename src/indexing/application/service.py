@@ -277,21 +277,26 @@ class WikiIndexer:
         local_hashes = inventory.local_hashes
         self.topic_metadata = inventory.edge_metadata
 
-        # topic DB synchronization is best-effort and does not invalidate hashes.
-        for command in inventory.topic_sync_commands:
+        # Check metadata independently of content hashes so a missed topic
+        # write can recover even when the document itself is unchanged.
+        commands = list({c.topic_name: c for c in inventory.topic_sync_commands}.values())
+        for start in range(0, len(commands), 500):
+            group = commands[start:start + 500]
             try:
-                self.repository.upsert_topic(
-                    command.topic_name,
-                    command.category,
-                    command.file_path,
-                )
-            except Exception as e:
-                self.observer.emit(IndexingEvent(
-                    IndexingEventKind.WARNING,
-                    f"Warning: Failed to sync topic database for "
-                    f"{command.file_path}: {e}",
-                    file_path=command.file_path,
-                ))
+                self.repository.upsert_topics(group)
+            except Exception:
+                # A malformed topic should not block the rest of the batch.
+                for command in group:
+                    try:
+                        self.repository.upsert_topic(
+                            command.topic_name, command.category, command.file_path,
+                        )
+                    except Exception as exc:
+                        self.observer.emit(IndexingEvent(
+                            IndexingEventKind.WARNING,
+                            f"Warning: Failed to sync topic database for {command.file_path}: {exc}",
+                            file_path=command.file_path,
+                        ))
 
         db_hashes = (
             self.repository.get_file_hashes(requested_files)
