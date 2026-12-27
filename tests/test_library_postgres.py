@@ -1086,7 +1086,7 @@ def _check_cursor_walk(client, filters, expected, key="path"):
     return page["next_cursor"]
 
 
-def test_ranked_cursor_across_catalog_legacy_and_semantic_ties(library, client):
+def test_ranked_keyword_cursor_across_catalog_and_legacy_ties(library, client):
     paths = [f"qa/cursor-{n}.md" for n in range(10)]
     titles = ["별자리", "별자리", "별자리", "별자리 지도", "별자리 지도", "지도", "밤하늘", "지도", "기타", "기타"]
     with library.db.cursor() as cur:
@@ -1124,11 +1124,8 @@ def test_ranked_cursor_across_catalog_legacy_and_semantic_ties(library, client):
             assert client.get("search", params=params).status_code == 422
         assert client.get("search", params=dict(filters, size=2, cursor=cursor),
                           headers={"Authorization": "other"}).status_code == 422
-        with patch("src.library.catalog.create_wiki_searcher") as factory:
-            factory.return_value.search.return_value = [{"file_path": paths[n]} for n in [9, 2, 6, 4, 0]]
-            expected = [paths[n] for n in [2, 0, 1, 4, 3, 9, 6, 5, 7]]
-            _check_cursor_walk(client, dict(filters, semantic=True), expected)
-            assert factory.call_args.kwargs["owner_only"]
+        assert client.get("search", params=dict(filters, semantic=True, cursor=cursor)).status_code == 422
+        assert client.get("search/count", params=dict(filters, semantic=True)).status_code == 422
     _check_cursor_walk(client, dict(filters, scope="archive"), [f"qa/past-{n}.md" for n in range(1, 4)])
 
 
@@ -1209,3 +1206,100 @@ def test_bm25_probe_retries_for_stale_archived_and_private_hits(library):
         assert [(hit["file_path"], hit["rank"]) for hit in hits] == eligible[:k]
     with patch.object(repo, "_get_owner_id", return_value="unrelated"):
         assert repo.keyword_search(word, 2) == []
+
+
+def test_similarity_top_ten_distinct_live_notes_not_keyword_matches(library, client):
+    from pgvector import Vector
+
+    owner = library.owner
+    other = "other-" + uuid4().hex
+    query = "산사태"
+
+    def vector(x, y):
+        return Vector([x, y] + [0.0] * (EMBEDDING_DIM - 2))
+
+    with library.db.cursor() as cur:
+        def chunk(path, embedding, *, n=0, who=owner, title="지형", revision="v"):
+            cur.execute("""
+                INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                    chunk_index,content_hash,embedding,visibility,raw_frontmatter)
+                VALUES (%s,%s,%s,'topic',%s,'앞 문단',%s,%s,%b,'public','{"visibility":"public"}')
+            """, (who, path, title, f"검색 문단 {n}", n, revision, embedding))
+
+        # Higher-scoring rows outside the selected scope cannot take a slot.
+        chunk("topics/foreign.md", vector(1, 0), who=other)
+        chunk("baselines/release.md", vector(1, 0))
+        chunk("baseline-drafts/draft.md", vector(1, 0))
+        chunk("qa/orphan.md", vector(1, 0), n=4)
+        chunk("qa/archived.md", vector(1, 0))
+        chunk("topics/stale.md", vector(1, 0))
+        chunk("qa/exact.md", vector(0, 1), title=query)
+        chunk("topics/no-vector.md", None, title=query)
+        chunk("qa/long.md", vector(0, 1))
+        # More than a full nearest-neighbor batch comes from one note.
+        for n in range(1, 56):
+            chunk("qa/long.md", vector(1, n / 1000), n=n, title="문단 제목")
+        for n in range(1, 13):
+            chunk(f"topics/{n}.md", vector(1, n / 10))
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash,archived_at)
+            VALUES (%s,'qa/archived.md','보관','{}','본문','v',now()),
+                   (%s,'topics/stale.md','수정','{}','본문','new',NULL),
+                   (%s,'qa/long.md','원문 제목','{"tags":["지구"]}','앞 문단','v',NULL)
+        """, (owner, owner, owner))
+
+    def similar(**options):
+        response = client.get("search", params={"q": query, "semantic": 1, **options})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["size"] == 10 and result["page"] == 1
+        assert result["next_cursor"] is result["prev_cursor"] is None
+        assert result["total"] == len(result["items"]) <= 10
+        assert result["search_id"] and result["warning"] is None
+        return result
+
+    result = similar(size=50, include_total=True)
+    items = result["items"]
+    assert [row["path"] for row in items] == ["qa/long.md", *[f"topics/{n}.md" for n in range(1, 10)]]
+    assert all(row["semantic"] and "owner_id" not in row for row in items)
+    scores = [row["vector_similarity"] for row in items]
+    assert all(a > b for a, b in zip(scores, scores[1:]))
+    assert items[0]["title"] == "원문 제목" and items[0]["tags"] == ["지구"]
+    assert items[0]["snippet"] == "검색 문단 1"
+    assert [row["path"] for row in similar(section="topics")["items"]] == [
+        f"topics/{n}.md" for n in range(1, 11)
+    ]
+    assert [row["path"] for row in similar(section="qa")["items"]] == ["qa/long.md"]
+    assert not client.get("search", params={"q": query, "semantic": 1},
+                          headers={"Authorization": "empty-scope"}).json()["items"]
+    keyword = client.get("search", params={"q": query}).json()
+    assert {row["path"] for row in keyword["items"]} == {"qa/exact.md", "topics/no-vector.md"}
+    assert all(not row["semantic"] for row in keyword["items"])
+    assert library.rows("""
+        SELECT pipeline_version,result_count FROM knowledge_search_events
+        WHERE owner_id=%s AND search_id=%s
+    """, (owner, result["search_id"])) == [("personal-similarity-v1", 10)]
+    feedback = library.rows("""
+        SELECT file_path,chunk_index,retrieval_sources,vector_score,lexical_score
+        FROM knowledge_search_candidates WHERE search_id=%s ORDER BY final_rank
+    """, (result["search_id"],))
+    assert [row[0] for row in feedback] == [row["path"] for row in items]
+    assert feedback[0][1:] == (1, ["vector"], pytest.approx(scores[0]), 0)
+    assert not library.rows("SELECT 1 FROM knowledge_citations WHERE owner_id=%s", (owner,))
+
+
+def test_similarity_errors_never_substitute_keyword_results(library, client):
+    post(client, "note", title="검색어", body="정확히 일치", request_id="similarity-offline")
+    params = {"q": "검색어", "semantic": True}
+    with patch.object(library.emb, "embed_text", side_effect=ConnectionError("offline")) as embed:
+        for scope in ("shared", "archive", "storage"):
+            assert client.get("search", params=dict(params, scope=scope)).status_code == 422
+        assert client.get("search", params=dict(params, page=2)).status_code == 422
+        assert client.get("search/count", params=params).status_code == 422
+        assert client.get("search", params={"q": " ", "semantic": True}).json()["items"] == []
+        embed.assert_not_called()
+        failed = client.get("search", params=params).json()
+        assert failed["items"] == [] and failed["search_id"] is None and failed["warning"]
+        assert "유사도" in failed["warning"] and "offline" not in failed["warning"]
+        assert client.get("search?q=검색어").json()["total"] == 1
+        embed.assert_called_once_with("검색어")

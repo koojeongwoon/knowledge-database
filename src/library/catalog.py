@@ -4,9 +4,9 @@ import logging
 import re
 from collections import defaultdict
 
-from src.library.catalog_query import SEMANTIC_LIMIT, CatalogQuery, position
+from src.library import similarity
+from src.library.catalog_query import CatalogQuery, position
 from src.library.pagination import Page
-from src.retrieval.composition import create_wiki_searcher
 from src.retrieval.feedback import SearchFeedbackService
 from src.settings.documents import normalize_document_path
 from src.wiki.domain.parser import extract_wiki_links
@@ -150,9 +150,69 @@ def _storage_page(ws, terms, section, page, include_total, count_only):
     }
 
 
+def _present(ws, result, query, terms, *, semantic=False, warning=None):
+    feedback = []
+    for row in result["items"]:
+        fm = row.pop("metadata") or {}
+        text = row.pop("preview")
+        row.update(
+            tags=strings(fm.get("tags")),
+            aliases=strings(fm.get("aliases")),
+            visibility=visibility(row["path"], fm),
+            source=fm.get("source"),
+            snippet=excerpt(text, terms, title=row["title"]) or str(fm.get("description") or "")[:220],
+            semantic=semantic,
+        )
+        item = {
+            "file_path": row["path"],
+            "title": row["title"],
+            "matched_chunk_preview": row["snippet"],
+            "search_sources": ["vector" if semantic else "keyword"],
+        }
+        if semantic:
+            index = row.pop("matched_chunk_index")
+            item.update(vector_similarity=row["vector_similarity"], matched_chunk_index=index,
+                        vector_chunk_index=index)
+        feedback.append(item)
+    search_id = None
+    if query and not warning:
+        try:
+            pipeline = "personal-similarity-v1" if semantic else "personal-catalog-v1"
+            search_id = SearchFeedbackService(ws.db, pipeline_version=pipeline).record_event(
+                ws.owner, query, feedback
+            )
+        except Exception as exc:
+            logger.warning("Search feedback unavailable (%s)", type(exc).__name__)
+            warning = "이번 검색은 평가 이력을 기록하지 못했습니다."
+    return {**result, "warning": warning, "search_id": search_id, "configured": ws.configured}
+
+
+def _similar(ws, query, section):
+    rows, warning = [], None
+    if query:
+        try:
+            embedding = ws.embeddings.embed_text(query)
+        except Exception as exc:
+            logger.warning("Similarity embedding unavailable (%s)", type(exc).__name__)
+            warning = "유사도 검색을 사용할 수 없습니다. 잠시 후 다시 시도하거나 키워드로 검색해 주세요."
+        else:
+            rows = similarity.documents(ws, section, embedding)
+    # Keep the response fields used by existing clients. The number is only
+    # the number returned, never a separate count of the vector index.
+    result = dict(items=rows, total=len(rows), size=similarity.LIMIT,
+                  page=1, next_cursor=None, prev_cursor=None)
+    return _present(ws, result, query, (), semantic=True, warning=warning)
+
+
 def search(ws, *, query="", scope="mine", section="all", page=None, size=20, semantic=False,
            recent=False, cursor=None, include_total=None, count_only=False):
     query = query.strip()
+    if semantic:
+        if scope != "mine":
+            raise ValueError("유사도 검색은 내 자료에서만 사용할 수 있습니다.")
+        if count_only or cursor is not None or page not in (None, 1):
+            raise ValueError("유사도 검색은 페이지 이동이나 전체 건수 조회를 지원하지 않습니다.")
+        return _similar(ws, query, section)
     terms = list(dict.fromkeys(query.lower().split()))
     if len(terms) > 20:
         raise ValueError("검색어는 20개 이하로 입력해 주세요.")
@@ -160,26 +220,18 @@ def search(ws, *, query="", scope="mine", section="all", page=None, size=20, sem
     # clients opt out and request an exact count only when needed.
     if include_total is None:
         include_total = page is not None or (scope == "storage" and cursor is None)
-    context = [ws.owner, query, scope, section, semantic, recent]
+    # Keep the binding of existing keyword and storage cursors.
+    context = [ws.owner, query, scope, section, False, recent]
     if scope == "storage":
         navigation = Page.parse(size=size, page=page, cursor=cursor, context=context)
         return _storage_page(ws, terms, section, navigation, include_total, count_only)
-    matches, warning = {}, None
-    if semantic and query and scope == "mine":
-        try:
-            searcher = create_wiki_searcher(ws.db, ws.embeddings, owner_only=True)
-            results = searcher.search(query, SEMANTIC_LIMIT)
-            matches = {item["file_path"]: item for item in results}
-        except Exception as exc:
-            logger.warning("Semantic retrieval unavailable (%s)", type(exc).__name__)
-            warning = "의미 검색을 사용할 수 없어 제목·본문·태그·경로에서 찾았습니다."
-    navigation = Page.parse(size=size, page=page, cursor=cursor, context=[*context, list(matches)])
-    plan = CatalogQuery(ws.owner, scope, section, query, terms, matches, recent)
+    navigation = Page.parse(size=size, page=page, cursor=cursor, context=[*context, []])
+    plan = CatalogQuery(ws.owner, scope, section, query, terms, recent)
     total = None
     if count_only or include_total:
         total = ws.one(*plan.count_sql())["total"]
         if count_only:
-            return {"total": total, "warning": warning}
+            return {"total": total, "warning": None}
     prefix, ordering, args = plan.page_sql(navigation)
     preview = "c.body"
     if scope == "shared":
@@ -195,56 +247,17 @@ def search(ws, *, query="", scope="mine", section="all", page=None, size=20, sem
         f"""
         {prefix}
         SELECT c.file_path AS path, c.title,c.metadata,c.content_hash,c.opened_at,c.updated_at,
-               c.title_rank,c.semantic_rank,c.opened_key,c.updated_key,
+               c.title_rank,c.opened_key,c.updated_key,
                c.shared_id,{preview} AS preview,{_STATE}
         FROM page c {_JOINS}
         ORDER BY {ordering}
         """, args,
     )
     result = navigation.results(rows, position, total)
-    feedback = []
     for row in result["items"]:
-        for key in ("title_rank", "semantic_rank", "opened_key", "updated_key"):
+        for key in ("title_rank", "opened_key", "updated_key"):
             row.pop(key)
-        fm = row.pop("metadata") or {}
-        item = matches.get(row["path"], {})
-        text = row.pop("preview")
-        if item:
-            folded = text.lower()
-            if not any(t in folded for t in terms):
-                text = item.get("matched_chunk_preview") or item.get("content") or text
-        row.update(
-            tags=strings(fm.get("tags")),
-            aliases=strings(fm.get("aliases")),
-            visibility=visibility(row["path"], fm),
-            source=fm.get("source"),
-            snippet=excerpt(text, terms, title=row["title"]) or str(fm.get("description") or "")[:220],
-            semantic=bool(item),
-        )
-        feedback.append(
-            {
-                **item,
-                "file_path": row["path"],
-                "title": row["title"],
-                "matched_chunk_preview": row["snippet"],
-                "search_sources": item.get("search_sources") or ["keyword"],
-            }
-        )
-    search_id = None
-    if scope == "mine" and query:
-        try:
-            search_id = SearchFeedbackService(ws.db, pipeline_version="personal-catalog-v1").record_event(
-                ws.owner, query, feedback
-            )
-        except Exception as exc:
-            logger.warning("Search feedback unavailable (%s)", type(exc).__name__)
-            warning = (warning or "") + " 이번 검색은 평가 이력을 기록하지 못했습니다."
-    return {
-        **result,
-        "warning": warning,
-        "search_id": search_id,
-        "configured": ws.configured,
-    }
+    return _present(ws, result, query if scope == "mine" else "", terms)
 
 
 def home(ws):

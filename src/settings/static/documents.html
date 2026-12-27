@@ -24,6 +24,16 @@
         <div class="panel results">
           <form id="find" role="search">
             <label for="document-search">문서 검색</label>
+            <div id="search-mode" role="radiogroup" aria-label="검색 방식">
+              <label>
+                <input id="keyword" type="radio" name="semantic" value="" checked />
+                <span>키워드 검색</span>
+              </label>
+              <label>
+                <input id="semantic" type="radio" name="semantic" value="1" />
+                <span>유사도 검색</span>
+              </label>
+            </div>
             <div class="search-row">
               <input
                 id="document-search"
@@ -49,10 +59,7 @@
                 <option value="topics">토픽</option>
               </select>
             </div>
-            <label class="check">
-              <input id="semantic" type="checkbox" name="semantic" value="1" />
-              의미가 가까운 문서도 찾기
-            </label>
+            <p id="similarity-hint" class="subtle" hidden>의미가 가까운 내 문서를 최대 10건까지 보여줍니다.</p>
           </form>
           <div class="spread list-info">
             <span id="document-count" role="status"></span>

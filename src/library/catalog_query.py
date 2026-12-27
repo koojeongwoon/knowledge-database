@@ -5,9 +5,6 @@ from dataclasses import dataclass
 
 from src.library.pagination import Page
 
-SEMANTIC_LIMIT = 20
-_AFTER_SEMANTIC = SEMANTIC_LIMIT + 1
-
 
 def _literal_pattern(text):
     return "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
@@ -89,11 +86,11 @@ def _ordered(columns, backwards):
     return ", ".join(column + order for column in columns)
 
 
-_ORDER = ("title_rank", "semantic_rank", "opened_key", "updated_key", "file_path", "shared_id")
+_ORDER = ("title_rank", "opened_key", "updated_key", "file_path", "shared_id")
 
 
 def position(row):
-    return (row["title_rank"], row["semantic_rank"], row["opened_key"], row["updated_key"],
+    return (row["title_rank"], row["opened_key"], row["updated_key"],
             row["path"], row["shared_id"])
 
 
@@ -101,13 +98,10 @@ def _seek(order, rank, page):
     """Return None for an excluded band, an empty string for an entire band."""
     if not page.anchor:
         return ""
-    if isinstance(rank, int):
-        # A fixed title rank with no semantic hit sorts as a single group.
-        group = (rank, _AFTER_SEMANTIC)
-        boundary = page.anchor[:2]
-        if group != boundary:
-            include = group < boundary if page.backwards else group > boundary
-            return "" if include else None
+    boundary = page.anchor[0]
+    if rank != boundary:
+        include = rank < boundary if page.backwards else rank > boundary
+        return "" if include else None
     fields = ", ".join(field for _, field in order)
     values = ", ".join(f"%({name})s" for name, _ in order)
     compare = "<" if page.backwards else ">"
@@ -117,16 +111,14 @@ def _seek(order, rank, page):
 class CatalogQuery:
     """Merge at most K keys per disjoint source and rank before reading bodies."""
 
-    def __init__(self, owner, scope, section, query, terms, matches, recent=False):
+    def __init__(self, owner, scope, section, query, terms, recent=False):
         self.sources = {"mine": (_LIBRARY, _LEGACY), "archive": (_LIBRARY,), "shared": (_PUBLIC,)}[scope]
         self.query = query.lower()
         self.terms = terms
         self.recent = recent
-        self.semantic = bool(matches)
         self.archived = scope == "archive"
         self.shared = scope == "shared"
-        self.args = dict(owner=owner, query=self.query, terms=terms,
-                         matches=list(matches), section=section + "/")
+        self.args = dict(owner=owner, query=self.query, terms=terms, section=section + "/")
         self.section = " AND starts_with(d.file_path,%(section)s)" if section != "all" else ""
 
     def _visible(self, source):
@@ -153,8 +145,6 @@ class CatalogQuery:
         counts = []
         for source in self.sources:
             match = self._match(source)
-            if self.semantic:
-                match = f"({match}) OR d.file_path=ANY(%(matches)s::text[])"
             counts.append(f"""(SELECT count(*) FROM {source.table} d
                                WHERE {self._visible(source)} AND ({match}))""")
         return "SELECT " + " + ".join(counts) + " AS total", self.args
@@ -169,20 +159,11 @@ class CatalogQuery:
         # literal that has no trigram and therefore needs a substring check.
         search_title = source.title if re.fullmatch("[가-힣]{1,2}", self.query) else title
         contains = _contains(search_title, "title_pattern", self.query, self.args)
-        # Semantic results have a distinct array position within each title band.
-        # Only these rows need a per-document title rank expression.
-        if self.semantic:
-            yield f"CASE WHEN {exact} THEN 0 WHEN {contains} THEN 1 ELSE 2 END", "d.file_path=ANY(%(matches)s::text[])"
         yield 0, exact
         yield 1, f"{contains} AND NOT ({exact})"
         yield 2, f"NOT ({contains}) AND ({self._match(source)})"
 
     def _branch(self, source, rank, condition, page):
-        semantic = isinstance(rank, str)
-        filters = [self._visible(source)]
-        if self.semantic and not semantic:
-            filters.append("d.file_path<>ALL(%(matches)s::text[])")
-        semantic_rank = "array_position(%(matches)s::text[],d.file_path)" if semantic else str(_AFTER_SEMANTIC)
         opened = "0::bigint"
         if self.recent:
             opened = "9223372036854775807::bigint"
@@ -197,17 +178,15 @@ class CatalogQuery:
             order.append(("shared_id", shared_id))
         if self.recent:
             order.insert(0, ("opened_key", opened))
-        if semantic:
-            order = [("title_rank", rank), ("semantic_rank", semantic_rank)] + order
         seek = _seek(order, rank, page)
         if seek is None:
             return None
         ordering = _ordered([name for name, _ in order], page.backwards)
         columns = f"""d.owner_id, d.file_path, {shared_id} AS shared_id,
-                   {rank} AS title_rank, {semantic_rank} AS semantic_rank,
+                   {rank} AS title_rank,
                    {opened} AS opened_key, {updated} AS updated_key,
                    {"NULL::int" if source.library else "d.id"} AS chunk_id"""
-        relation = f"FROM {source.table} d WHERE " + " AND ".join(f"({clause})" for clause in filters)
+        relation = f"FROM {source.table} d WHERE ({self._visible(source)})"
         ordered_relation = relation + (f" AND ({seek})" if seek else "")
         # A common trigram can make the bitmap cover the whole table. Try a
         # bounded ordered prefix. Only a full prefix is sufficient proof of
@@ -241,7 +220,11 @@ class CatalogQuery:
 
     def _candidates(self, page, ordering):
         if page.anchor:
-            self.args.update(zip(_ORDER, page.anchor))
+            # Earlier keyword cursors contain an unused score after the title rank.
+            anchor = page.anchor
+            if len(anchor) == 6:
+                anchor = anchor[:1] + anchor[2:]
+            self.args.update(zip(_ORDER, anchor))
         self.args.update(take=page.take, rows=page.size + 1, offset=page.offset, probe=page.size * 3 + 1)
         preferred, ordinary = [], []
         for source in self.sources:
@@ -249,7 +232,7 @@ class CatalogQuery:
                 branch = self._branch(source, rank, condition, page)
                 if branch:
                     (ordinary if rank == 2 else preferred).append(branch)
-        # Every ordinary match sorts after every title/semantic match. In
+        # Every ordinary match sorts after every title match. In
         # reverse the order swaps. Skip the other scans when K is satisfied.
         first, second = (ordinary, preferred) if page.backwards else (preferred, ordinary)
         candidates = " UNION ALL ".join(first or second)

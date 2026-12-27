@@ -63,7 +63,7 @@
       },
     });
     votes.set(id, grades);
-    if (cache.search_id !== id) return;
+    if (cache?.search_id !== id) return;
     status("검색 평가를 기록했습니다.");
     const feedback = $("inline-result");
     if (feedback)
@@ -76,14 +76,19 @@
   }
   function showCount(data, filter) {
     const target = $("document-count");
-    const { q, scope, section, semantic } = filter;
+    const { q, scope, section } = filter;
+    if (filter.semantic) {
+      const unavailable = data.warning && !data.items.length && !data.search_id;
+      target.textContent = q.trim() && !unavailable ? "유사도순 · " + data.items.length + "건" : "유사도 검색";
+      return;
+    }
     if (data.total != null) {
       target.textContent = data.total.toLocaleString("ko-KR") + "개 문서";
     } else {
       const count = action(
         "전체 건수 보기",
         async () => {
-          const result = await request(url("search/count", { q, scope, section, semantic }));
+          const result = await request(url("search/count", { q, scope, section }));
           if (cache !== data) return;
           if (result.warning) status(result.warning);
           data.total = result.total;
@@ -105,7 +110,7 @@
     const list = $("document-list");
     list.replaceChildren();
     showCount(data, filter);
-    $("browse-files").hidden = filter.scope !== "mine" || !data.configured || !!filter.q;
+    $("browse-files").hidden = filter.scope !== "mine" || !data.configured || !!filter.q || !!filter.semantic;
     $("file-info").hidden = filter.scope !== "storage";
     $("no-result").hidden = !data.search_id;
     $("no-result").textContent = "찾는 답 없음";
@@ -113,7 +118,17 @@
     if (!data.configured && filter.scope !== "shared") {
       list.append(anchor("/settings/edit", "먼저 내 저장소 연결하기", "action solid small"));
     }
-    if (!data.items.length) {
+    if (filter.semantic && !data.items.length) {
+      if (!filter.q.trim()) {
+        list.append(empty("찾고 싶은 내용을 문장으로 입력해 보세요."));
+      } else {
+        if (!data.warning) list.append(empty("의미가 가까운 문서를 찾지 못했습니다."));
+        list.append(action("키워드로 검색", () => {
+          $("keyword").checked = true;
+          search();
+        }, "action small"));
+      }
+    } else if (!data.items.length) {
       list.append(empty(filter.q ? "검색어를 줄이거나 범위를 바꿔보세요." : "이 범위에는 문서가 없습니다."));
       if (data.configured && filter.scope === "mine")
         list.append(
@@ -124,14 +139,17 @@
           ),
         );
     }
-    const terms = filter.q.split(/\s+/).filter(Boolean);
+    const terms = filter.semantic ? [] : filter.q.split(/\s+/).filter(Boolean);
     for (const [idx, doc] of data.items.entries()) {
       const label = node("strong"),
         snippet = node("p", "snippet");
       Reader.highlight(label, doc.title, terms);
       Reader.highlight(snippet, doc.snippet, terms);
       const next = url("/documents", { ...filter, ...selected(doc) });
-      const a = anchor(next, label, "doc-link");
+      const title = filter.semantic
+        ? node("div", "ranked-title", node("span", "result-rank", String(idx + 1)), label)
+        : label;
+      const a = anchor(next, title, "doc-link");
       a.dataset.path = String(doc.shared_id || doc.path);
       a.append(
         snippet,
@@ -175,13 +193,13 @@
     $("pages").replaceChildren();
     const turn = (label, cursor) =>
       action(label, () => goto(url("/documents", { ...filter, page: null, cursor })), "action small");
-    if (data.prev_cursor || data.next_cursor) {
+    if (!filter.semantic && (data.prev_cursor || data.next_cursor)) {
       $("pages").append(
         data.prev_cursor ? turn("← 이전", data.prev_cursor) : node("span"),
         node("span", "subtle", data.page + "쪽"),
         data.next_cursor ? turn("다음 →", data.next_cursor) : node("span"),
       );
-    } else if (data.page > 1) {
+    } else if (!filter.semantic && data.page > 1) {
       $("pages").append(turn("첫 페이지로", null));
     }
     if (data.warning) status(data.warning);
@@ -637,24 +655,33 @@
     status(sessionStorage.getItem("knowledge.saved") || "");
     sessionStorage.removeItem("knowledge.saved");
     if (view) return mapView(rev);
+    const scope = p.get("scope") || "mine";
+    const semantic = scope === "mine" && ["1", "true"].includes(p.get("semantic"));
+    if (semantic && (p.has("page") || p.has("cursor"))) {
+      // Old mixed-search bookmarks now open the single ranked list.
+      p.delete("page");
+      p.delete("cursor");
+      history.replaceState(history.state, "", "/documents?" + p);
+    }
     const filter = {
       q: (p.get("q") || "").slice(0, 300),
-      scope: p.get("scope") || "mine",
+      scope,
       section: p.get("section") || "all",
       cursor: p.get("cursor"),
       page: !p.has("cursor") && p.has("page") ? Math.max(1, Number(p.get("page")) || 1) : null,
-      semantic: p.get("semantic") === "1" ? "1" : "",
+      semantic: semantic ? "1" : "",
     };
     $("document-search").value = filter.q;
-    $("document-search").placeholder =
-      filter.scope === "storage" ? "파일명, 경로, 등록한 제목" : "제목, 내용, 태그, 경로";
+    $("document-search").placeholder = semantic ? "찾고 싶은 내용이나 질문"
+      : scope === "storage" ? "파일명, 경로, 등록한 제목" : "제목, 내용, 태그, 경로";
     $("scope").value = filter.scope;
     $("section").value = filter.section;
-    $("semantic").checked = !!filter.semantic;
-    $("semantic").disabled = filter.scope !== "mine";
+    $("search-mode").hidden = scope !== "mine";
+    $(semantic ? "semantic" : "keyword").checked = true;
+    $("similarity-hint").hidden = !semantic;
     const id = p.get("shared"),
       path = p.get("path"),
-      key = url("search", { ...filter, include_total: false });
+      key = url("search", semantic ? filter : { ...filter, include_total: false });
     const active = !!(id || path);
     $("browser").classList.toggle("open", active);
     $("back").hidden = !active;
@@ -701,7 +728,7 @@
         first.shared_id ? "shared/" + first.shared_id : url("note", { path: first.path, preview: true }),
       );
       if (rev === serial) {
-        renderNote(data, filter.q, null, true);
+        renderNote(data, semantic ? "" : filter.q, null, true);
         $("document-list").firstElementChild?.setAttribute("aria-current", "true");
       }
       return;
@@ -727,16 +754,17 @@
         document.querySelector(".results").scrollTop = history.state?.sidebar || 0;
       }
     }
-    renderNote(data, filter.q, p.get("highlight"), false, opened);
+    renderNote(data, semantic ? "" : filter.q, p.get("highlight"), false, opened);
   }
   $("find").onsubmit = (e) => {
     e.preventDefault();
     search();
   };
   $("scope").onchange = () => {
-    $("semantic").checked = false;
+    $("keyword").checked = true;
     search();
   };
+  $("search-mode").onchange = search;
   $("section").onchange = search;
   $("quick").onclick = () => Reader.editor();
   $("back").onclick = back;
