@@ -1,3 +1,4 @@
+import hashlib
 import os
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -186,6 +187,20 @@ class SettingsWebTests(unittest.TestCase):
         self.assertIn("LLM-Wiki 문서", response.text)
         self.assertIn("문서 검색", response.text)
         self.assertEqual(self.client.get("/settings/assets/documents.js").status_code, 200)
+
+    def test_search_controls_use_the_deployed_script_and_style_versions(self):
+        self.authenticate()
+        page = self.client.get("/documents?semantic=1")
+        self.assertIn("no-store", page.headers["cache-control"])
+        self.assertIn("유사도 검색", page.text)
+        for name in ("documents.js", "documents.css"):
+            url = "/settings/assets/" + name
+            content = self.client.get(url).content
+            version = hashlib.sha256(content).hexdigest()[:12]
+            versioned = f"{url}?v={version}"
+            self.assertIn(f'"{versioned}"', page.text)
+            self.assertNotIn(f'"{url}"', page.text)
+            self.assertEqual(self.client.get(versioned).content, content)
 
     def test_inbox_page_is_protected_and_serves_upload_ui(self):
         unauthenticated = self.client.get("/inbox", follow_redirects=False)
