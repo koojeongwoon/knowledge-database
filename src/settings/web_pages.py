@@ -1,3 +1,5 @@
+from functools import lru_cache
+from hashlib import sha256
 from html import escape
 import os
 from pathlib import Path
@@ -81,8 +83,20 @@ def _navigation(filename):
     """
 
 
+@lru_cache(maxsize=8)
+def _asset_version(path: Path) -> str:
+    # Static files are immutable for the lifetime of a server image.
+    return sha256(path.read_bytes()).hexdigest()[:12]
+
+
 def render_page(static_dir, filename):
     source = (static_dir / filename).read_text(encoding="utf-8")
+    if filename == "documents.html":
+        # The mode controls and the search script must be from the same
+        # release even when a browser has the previous assets cached.
+        for asset in ("documents.js", "documents.css"):
+            url = f"/settings/assets/{asset}"
+            source = source.replace(f'"{url}"', f'"{url}?v={_asset_version(static_dir / asset)}"')
     if filename == "keys.html":
         host = os.getenv("MCP_PUBLIC_HOST", "").strip() or "mcp.lynply.com"
         source = source.replace("{{mcp_endpoint}}", escape(f"https://{host}/mcp"))
