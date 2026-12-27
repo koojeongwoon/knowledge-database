@@ -1,6 +1,6 @@
 from typing import Any
 
-from src.retrieval.domain.model import GraphExpansionPolicy, Query, RankFusion, RetrievalConfidence
+from src.retrieval.domain.model import document_key, GraphExpansionPolicy, Query, RankFusion, RetrievalConfidence
 from src.retrieval.domain.policy import RetrievalPolicy
 from src.retrieval.domain.ports import (
     NoOpReranker,
@@ -34,6 +34,8 @@ class WikiSearcher:
         self.observer = observer or NoOpRetrievalObserver()
 
     def search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 50:
+            raise ValueError("limit must be between 1 and 50")
         query_value = Query(query)
         query_embedding = self.embedding_service.embed_text(query_value.text)
         candidate_limit = self.policy.candidate_limit(limit)
@@ -69,6 +71,8 @@ class WikiSearcher:
         if cited_paths:
             self.repository.increment_citation_count(list(cited_paths))
         self._attach_graph_context(direct_documents)
+        for document in direct_documents:
+            document.pop("owner_id", None)
         return direct_documents
 
     def _attach_graph_context(self, direct_documents: list[dict[str, Any]]) -> None:
@@ -86,7 +90,7 @@ class WikiSearcher:
                 seed_paths, limit=self.policy.graph_context_limit,
             )
             graph_context = project_graph_context(
-                connected, {document["file_path"] for document in direct_documents},
+                connected, {document_key(document) for document in direct_documents},
             )
             if graph_context:
                 direct_documents[0]["graph_context"] = graph_context

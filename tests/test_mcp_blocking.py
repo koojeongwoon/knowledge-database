@@ -2,6 +2,9 @@ import ast
 import asyncio
 from pathlib import Path
 import threading
+from typing import Annotated
+
+from pydantic import Field
 
 import anyio
 import pytest
@@ -24,7 +27,7 @@ def test_sdk_search_keeps_event_loop_responsive_and_preserves_owner():
             return "found"
 
         server = FastMCP("test")
-        namespace = dict(mcp=server, mcp_work_pool=BlockingWorkPool(2, 1, .2),
+        namespace = dict(Annotated=Annotated, Field=Field, mcp=server, mcp_work_pool=BlockingWorkPool(2, 1, .2),
                          retrieve_wiki_knowledge=search, search_wiki_knowledge_baseline=search)
         tree = ast.parse(Path("src/api/mcp_server.py").read_text())
         nodes = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -37,6 +40,10 @@ def test_sdk_search_keeps_event_loop_responsive_and_preserves_owner():
                 return await server.call_tool(tool, args)
             finally:
                 current_user_config.reset(token)
+
+        for tool in await server.list_tools():
+            bounds = tool.inputSchema["properties"]["limit"]
+            assert (bounds["minimum"], bounds["maximum"]) == (1, 50)
 
         first = asyncio.create_task(request("alice", "search_wiki_knowledge", {"query": "q"}))
         second = asyncio.create_task(request("bob", "search_knowledge_baseline", {"query": "q", "release_id": "r"}))

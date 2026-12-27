@@ -38,3 +38,29 @@ def test_direct_projection_is_immutable_deduplicated_and_limit_bounded():
     assert documents[0]["content"] == "parent"
     assert documents[0]["retrieval_kind"] == "direct"
     assert "retrieval_kind" not in source
+
+
+def test_same_path_across_owners_keeps_scores_and_graph_separate():
+    from src.retrieval.domain.model import RankFusion, GraphExpansionPolicy
+    from src.retrieval.domain.projection import project_graph_context
+
+    a = dict(owner_id="a", file_path="topics/x.md", title="A", content="first",
+             doc_type="topic", similarity=.9)
+    b = dict(a, owner_id="b", title="B", content="second", rank=.8)
+    ranked = RankFusion.rrf_fusion([a], [b])
+    assert len(ranked) == 2
+    assert {d["title"]: d["search_sources"] for d in ranked} == {"A": ["vector"], "B": ["keyword"]}
+    docs, keys = project_direct_documents(ranked, 5)
+    assert set(keys) == {("a", "topics/x.md"), ("b", "topics/x.md")}
+    assert GraphExpansionPolicy.strong_seed_paths(docs) == list(keys)
+    assert [d["title"] for d in project_graph_context([a, b], {("a", "topics/x.md")})] == ["B"]
+    assert project_direct_documents(ranked, 0) == ([], ())
+
+
+def test_limit_is_checked_before_embedding():
+    import pytest
+    from src.retrieval.application.service import WikiSearcher
+
+    for limit in (0, -1, 51):
+        with pytest.raises(ValueError, match="limit"):
+            WikiSearcher(None, None, RetrievalPolicy()).search("test", limit)
