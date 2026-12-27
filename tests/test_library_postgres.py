@@ -834,7 +834,7 @@ def test_upgrade_v29_preserves_originals_and_isolates_implicit_public_data(datab
                 assert reports[0] == [(29,)]
                 assert reports[1] == [(4, 1, 1, 1, 3)]
             assert run_database_migrations(db, [m for m in MIGRATIONS if m.version <= 31]) == [30, 31]
-            assert run_database_migrations(db) == [32]
+            assert run_database_migrations(db) == [32, 33]
             assert run_database_migrations(db) == []
             with db.cursor() as cur:
                 cur.execute("SELECT file_path FROM knowledge_live_documents WHERE explicitly_public")
@@ -995,3 +995,20 @@ def test_same_path_shared_graph_and_counters(library):
     repo.increment_citation_count([(mine, path), (other, path)])
     assert library.rows("SELECT owner_id,citation_count FROM knowledge_citations WHERE file_path=%s",
                         (path,)) == [(mine, 1)]
+
+
+def test_catalog_literal_terms_legacy_sections_and_generated_text(library, client):
+    note = {"title": "alpha", "body": "word!_100% and a\\b", "tags": ["blue"], "request_id": "needle"}
+    assert client.post("note", json=note).status_code == 201
+    for query in ("alpha blue", "word!_100%", "100%", "a\\b", "word!_"):
+        assert client.get("search", params={"q": query, "section": "qa"}).json()["total"] == 1
+    assert client.get("search", params={"q": "alpha%"}).json()["total"] == 0
+    with library.db.cursor() as cur:
+        cur.execute("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                                             chunk_index,content_hash)
+            VALUES (%s,'qa/legacy.md','old','qa','a','first',0,'v'),
+                   (%s,'qa/legacy.md','old','qa','b','second',1,'v')
+        """, (library.owner, library.owner))
+    matches = client.get("search", params={"q": "first second"}).json()
+    assert [row["path"] for row in matches["items"]] == ["qa/legacy.md"]

@@ -33,14 +33,25 @@ class Fixture:
             return cur.execute(query, args).fetchall()
 
 
-def measure(ws, size, repeats):
-    ws.db.execute("""
-        INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash)
-        SELECT 'benchmark','topics/'||i,'note'||i,'{}',repeat('지식 검색 자료 ',150)
-               || CASE WHEN i %% 1000=0 THEN '희귀단어' ELSE '' END,'hash'
-        FROM generate_series(1,%s) i ON CONFLICT DO NOTHING
-    """, (size,))
-    ws.db.execute("VACUUM ANALYZE knowledge_library_documents")
+def measure(ws, size, repeats, legacy):
+    if legacy:
+        ws.db.execute("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                                              content_hash,chunk_index)
+            SELECT 'benchmark','topics/'||i,'note'||i,'topic','text',repeat('지식 검색 자료 ',30)
+                   || CASE WHEN i %% 1000=0 AND n=4 THEN '희귀단어' ELSE '' END,'hash',n
+            FROM generate_series(1,%s) i CROSS JOIN generate_series(0,4) n
+            ON CONFLICT DO NOTHING
+        """, (size,))
+        ws.db.execute("VACUUM ANALYZE knowledge_documents")
+    else:
+        ws.db.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash)
+            SELECT 'benchmark','topics/'||i,'note'||i,'{}',repeat('지식 검색 자료 ',150)
+                   || CASE WHEN i %% 1000=0 THEN '희귀단어' ELSE '' END,'hash'
+            FROM generate_series(1,%s) i ON CONFLICT DO NOTHING
+        """, (size,))
+        ws.db.execute("VACUUM ANALYZE knowledge_library_documents")
     for query, count in [("", size), ("자료", size), ("희귀단어", size // 1000), ("미일치", 0)]:
         samples = []
         for _ in range(repeats + 1):
@@ -55,6 +66,7 @@ def measure(ws, size, repeats):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--legacy", action="store_true")
     parser.add_argument("--sizes", nargs="+", type=int, default=[1000, 10000, 100000])
     parser.add_argument("--repeats", type=int, default=7)
     options = parser.parse_args()
@@ -72,7 +84,7 @@ def main():
             run_database_migrations(ws)
             with patch("src.library.catalog.SearchFeedbackService"):
                 for size in sorted(set(options.sizes)):
-                    measure(ws, size, options.repeats)
+                    measure(ws, size, options.repeats, options.legacy)
         finally:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
 
