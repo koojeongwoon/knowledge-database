@@ -1233,6 +1233,31 @@ def _upgrade_baseline_management(cur) -> None:
     """)
 
 
+def _index_catalog_search(cur) -> None:
+    # An expression index avoids rewriting the vector table and its BM25 index.
+    cur.execute("""
+        CREATE FUNCTION knowledge_chunk_text(name text, path text, meta jsonb, body text)
+        RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+            SELECT lower(name || ' ' || path || ' ' || coalesce(meta->>'tags','') ||
+                ' ' || coalesce(meta->>'aliases','') || ' ' || coalesce(meta->>'description','') ||
+                ' ' || coalesce(meta->>'conclusion','') || ' ' || coalesce(meta->>'conditions','') ||
+                ' ' || body)
+        $$
+    """)
+    cur.execute("""
+        CREATE INDEX knowledge_chunk_search_trgm ON knowledge_documents USING gin(
+            knowledge_chunk_text(title,file_path,raw_frontmatter,parent_content) gin_trgm_ops)
+    """)
+    cur.execute("""
+        ALTER TABLE knowledge_library_documents ADD COLUMN search_text text
+        GENERATED ALWAYS AS (knowledge_chunk_text(title,file_path,metadata,body)) STORED
+    """)
+    cur.execute("""
+        CREATE INDEX knowledge_library_search_trgm
+        ON knowledge_library_documents USING gin(search_text gin_trgm_ops)
+    """)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create_core_schema", _create_core_schema),
     Migration(2, "upgrade_legacy_multitenancy", _upgrade_legacy_multitenancy),
@@ -1266,6 +1291,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(30, "create_document_library", _create_document_library),
     Migration(31, "upgrade_baseline_management", _upgrade_baseline_management),
     Migration(32, "index_graph_lookup", _index_graph_lookup),
+    Migration(33, "index_catalog_search", _index_catalog_search),
 )
 
 

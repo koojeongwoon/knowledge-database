@@ -106,7 +106,11 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
         owner_id = self._get_owner_id()
         embedding = Vector(query_embedding)
         
-        with self.db_manager.cursor() as cur:
+        with self.db_manager.transaction() as cur:
+            # The pgvector default of 40 cannot supply larger candidate pools.
+            # Scope this tuning to one read so pooled connections stay clean.
+            breadth = max(100, min(limit * 2, 400))
+            cur.execute(f"SET LOCAL hnsw.ef_search = {breadth}")
             query = f"""
             SELECT 
                 d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags, d.content, d.parent_content, d.raw_frontmatter,
