@@ -35,7 +35,7 @@ def test_cursor_binds_scope_and_position_and_seeks_within_timestamp_ties(monkeyp
     assert first["total"] is None and not first["prev_cursor"]
     more = Page.parse(cursor=cursor, **params)
     assert more.offset == 0 and more.take == 3 and more.number == 2
-    plan = CatalogQuery("owner", "mine", "all", "query", ["query"], {})
+    plan = CatalogQuery("owner", "mine", "all", "query", ["query"])
     sql, _, args = plan.page_sql(more)
     assert "OFFSET" not in sql and "OVER()" not in sql
     assert "(knowledge_catalog_time(d.updated_at), d.file_path) >" in sql
