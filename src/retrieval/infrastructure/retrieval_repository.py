@@ -28,9 +28,51 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
         config = current_user_config.get() or {}
         return check_owner(config.get("user_id"))
 
-    def _access(self, alias="d."):
-        owned = f"{alias}owner_id = %s"
+    def _access(self, alias="d.", *, owner_param="%s"):
+        owned = f"{alias}owner_id = {owner_param}"
         return owned if self.owner_only else f"({alias}explicitly_public OR {owned})"
+
+    def _bm25_sql(self):
+        # Joins inside the ranked index scan prevent pg_search's native Top-K.
+        # Keep only IDs/scores there. Apply *all* access and revision checks
+        # before accepting a page, in the same PostgreSQL snapshot.
+        visible = f"""
+            d.file_path NOT LIKE 'baselines/%%'
+            AND d.file_path NOT LIKE 'baseline-drafts/%%'
+            AND {self._access(owner_param="%(owner)s")}
+        """
+        return f"""
+            WITH lexical AS MATERIALIZED (
+                SELECT id, paradedb.score(id) AS rank
+                FROM knowledge_documents
+                WHERE id @@@ paradedb.parse(%(query)s)
+                ORDER BY rank DESC LIMIT %(probe)s
+            ), hits AS MATERIALIZED (
+                SELECT l.id, l.rank
+                FROM lexical l JOIN knowledge_live_documents d ON d.id=l.id
+                WHERE {visible}
+                ORDER BY l.rank DESC LIMIT %(limit)s
+            ), retry AS (
+                SELECT (SELECT count(*) FROM hits) < %(limit)s
+                   AND (SELECT count(*) FROM lexical) = %(probe)s AS needed
+            ), winners AS MATERIALIZED (
+                SELECT * FROM hits WHERE NOT (SELECT needed FROM retry)
+                UNION ALL
+                -- Only when the prefix is exhausted by filtered hits, rank
+                -- all eligible matches so a private or stale hit cannot displace a live one.
+                (SELECT d.id, paradedb.score(d.id) AS rank
+                 FROM knowledge_live_documents d
+                 WHERE (SELECT needed FROM retry)
+                   AND d.id @@@ paradedb.parse(%(query)s) AND {visible}
+                 ORDER BY rank DESC LIMIT %(limit)s)
+            )
+            SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
+                   d.content, d.parent_content, d.raw_frontmatter,
+                   COALESCE(c.citation_count, 0) AS citation_count, w.rank
+            FROM winners w JOIN knowledge_documents d ON d.id=w.id
+            LEFT JOIN knowledge_citations c ON d.file_path=c.file_path AND d.owner_id=c.owner_id
+            ORDER BY w.rank DESC
+        """
 
     def keyword_search(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         owner_id = self._get_owner_id()
@@ -46,32 +88,10 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
 
         with self.db_manager.cursor() as cur:
             # BM25 전문 검색 (pg_search) 시도 후 미지원 시 기존 tsvector 폴백
-            sql_bm25 = f"""
-            WITH lexical AS MATERIALIZED (
-                SELECT id, paradedb.score(id) AS rank
-                FROM knowledge_documents
-                WHERE id @@@ paradedb.parse(%s)
-            ), matches AS MATERIALIZED (
-                SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
-                       d.content, d.parent_content, d.raw_frontmatter,
-                       lexical.rank
-                FROM knowledge_live_documents d
-                JOIN lexical ON lexical.id = d.id
-                WHERE d.file_path NOT LIKE 'baselines/%%'
-                      AND d.file_path NOT LIKE 'baseline-drafts/%%'
-                      AND {self._access()}
-                ORDER BY rank DESC
-                LIMIT %s
-            )
-            SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
-                   d.content, d.parent_content, d.raw_frontmatter,
-                   COALESCE(c.citation_count, 0) AS citation_count, d.rank
-            FROM matches d
-            LEFT JOIN knowledge_citations c ON d.file_path = c.file_path AND d.owner_id = c.owner_id
-            ORDER BY d.rank DESC;
-            """
             try:
-                cur.execute(sql_bm25, (search_query, owner_id, limit))
+                # The index needs to see the bound LIMIT at planning time.
+                params = dict(query=search_query, owner=owner_id, limit=limit, probe=limit * 2)
+                cur.execute(self._bm25_sql(), params, prepare=False)
             except Exception:
                 sql_fallback = f"""
                 SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,

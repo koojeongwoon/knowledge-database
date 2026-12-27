@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from src.core.config import EMBEDDING_DIM
+from src.core.database.catalog_indexes import create_catalog_indexes
 
 
 MigrationOperation = Callable[[object], None]
@@ -1292,6 +1293,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(31, "upgrade_baseline_management", _upgrade_baseline_management),
     Migration(32, "index_graph_lookup", _index_graph_lookup),
     Migration(33, "index_catalog_search", _index_catalog_search),
+    Migration(34, "catalog_keyset_indexes", create_catalog_indexes),
 )
 
 

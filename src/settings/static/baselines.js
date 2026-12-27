@@ -81,8 +81,10 @@
     const chosen = node("div", "actions");
     const choices = node("div", "pick-list rows");
     let results = [],
-      page = 1,
-      pages = 1;
+      previous = null,
+      next = null,
+      lastQuery = "",
+      sequence = 0;
     function render() {
       chosen.replaceChildren(
         ...[...picked.entries()].map(([path, title]) =>
@@ -122,14 +124,20 @@
       );
       if (!results.length) choices.append(empty("문서를 찾지 못했습니다."));
       const pager = node("div", "spread");
-      if (page > 1) pager.append(action("이전", () => find(page - 1), "action small"));
-      if (page < pages) pager.append(action("다음", () => find(page + 1), "action small"));
+      if (previous) pager.append(action("이전", () => find(previous), "action small"));
+      if (next) pager.append(action("다음", () => find(next), "action small"));
       choices.append(pager);
     }
-    async function find(n = 1) {
-      const data = await request(url("search", { q: search.value, page: n }));
-      page = n;
-      pages = Math.ceil(data.total / data.size);
+    async function find(cursor = null) {
+      const revision = ++sequence;
+      const q = search.value;
+      const data = await request(url("search", {
+        q, cursor: q === lastQuery ? cursor : null, include_total: false,
+      }));
+      if (revision !== sequence) return;
+      lastQuery = q;
+      previous = data.prev_cursor;
+      next = data.next_cursor;
       results = data.items;
       render();
     }
