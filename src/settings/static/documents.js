@@ -74,19 +74,39 @@
         : "찾는 답이 없다고 기록했습니다.";
     $("no-result").textContent = doc ? "찾는 답 없음" : "평가 완료";
   }
+  function showCount(data, filter) {
+    const target = $("document-count");
+    const { q, scope, section, semantic } = filter;
+    if (data.total != null) {
+      target.textContent = data.total.toLocaleString("ko-KR") + "개 문서";
+    } else {
+      const count = action(
+        "전체 건수 보기",
+        async () => {
+          const result = await request(url("search/count", { q, scope, section, semantic }));
+          if (cache !== data) return;
+          if (result.warning) status(result.warning);
+          data.total = result.total;
+          if (scope === "storage") data.unlisted = result.unlisted;
+          showCount(data, filter);
+        },
+        "action quiet small",
+      );
+      target.replaceChildren(count);
+    }
+    if (scope === "storage") {
+      const info = data.unlisted == null
+        ? "내 자료에 빠진 원문을 먼저 보여줍니다."
+        : "내 자료에 빠진 원문 " + data.unlisted.toLocaleString("ko-KR") + "건";
+      $("file-info").textContent = info + " · 보관한 문서는 제외합니다. 원문을 열면 내 자료에 추가됩니다.";
+    }
+  }
   function list(data, filter) {
     const list = $("document-list");
     list.replaceChildren();
-    $("document-count").textContent = String(data.total) + "개 문서";
+    showCount(data, filter);
     $("browse-files").hidden = filter.scope !== "mine" || !data.configured || !!filter.q;
     $("file-info").hidden = filter.scope !== "storage";
-    if (filter.scope === "storage") {
-      $("file-info").textContent =
-        "보관한 문서는 제외합니다. " +
-        (data.unlisted
-          ? "내 자료에 빠진 원문 " + data.unlisted + "건을 먼저 보여줍니다. 문서를 열면 내 자료에 추가됩니다."
-          : "파일명과 경로, 등록한 제목으로 찾을 수 있습니다.");
-    }
     $("no-result").hidden = !data.search_id;
     $("no-result").textContent = "찾는 답 없음";
     $("quick").hidden = !data.configured;
@@ -153,15 +173,16 @@
       list.append(a);
     }
     $("pages").replaceChildren();
-    const pages = Math.ceil(data.total / data.size);
-    if (pages > 1 || filter.page > 1) {
-      const btn = (text, p) =>
-        action(text, () => goto(url("/documents", { ...filter, page: p })), "action small");
+    const turn = (label, cursor) =>
+      action(label, () => goto(url("/documents", { ...filter, page: null, cursor })), "action small");
+    if (data.prev_cursor || data.next_cursor) {
       $("pages").append(
-        filter.page > 1 ? btn("← 이전", filter.page - 1) : node("span"),
-        node("span", "subtle", filter.page + " / " + Math.max(filter.page, pages)),
-        filter.page < pages ? btn("다음 →", filter.page + 1) : node("span"),
+        data.prev_cursor ? turn("← 이전", data.prev_cursor) : node("span"),
+        node("span", "subtle", data.page + "쪽"),
+        data.next_cursor ? turn("다음 →", data.next_cursor) : node("span"),
       );
+    } else if (data.page > 1) {
+      $("pages").append(turn("첫 페이지로", null));
     }
     if (data.warning) status(data.warning);
   }
@@ -620,7 +641,8 @@
       q: (p.get("q") || "").slice(0, 300),
       scope: p.get("scope") || "mine",
       section: p.get("section") || "all",
-      page: Math.max(1, Number(p.get("page")) || 1),
+      cursor: p.get("cursor"),
+      page: !p.has("cursor") && p.has("page") ? Math.max(1, Number(p.get("page")) || 1) : null,
       semantic: p.get("semantic") === "1" ? "1" : "",
     };
     $("document-search").value = filter.q;
@@ -632,7 +654,7 @@
     $("semantic").disabled = filter.scope !== "mine";
     const id = p.get("shared"),
       path = p.get("path"),
-      key = url("search", filter);
+      key = url("search", { ...filter, include_total: false });
     const active = !!(id || path);
     $("browser").classList.toggle("open", active);
     $("back").hidden = !active;
@@ -654,7 +676,10 @@
       } catch (error) {
         if (rev !== serial) return;
         $("document-count").textContent = "목록을 불러오지 못했습니다.";
-        $("document-list").replaceChildren(action("다시 시도", () => render(), "action small"));
+        const retry = filter.cursor && error.code === 422
+          ? action("첫 페이지로", () => goto(url("/documents", { ...filter, cursor: null })), "action small")
+          : action("다시 시도", () => render(), "action small");
+        $("document-list").replaceChildren(retry);
         throw error;
       }
       if (rev !== serial) return;
@@ -694,7 +719,7 @@
           index_status: data.index_status,
           storage_only: false,
         });
-        cache.unlisted--;
+        if (cache.unlisted != null) cache.unlisted = Math.max(0, cache.unlisted - 1);
         list(cache, filter);
         for (const el of document.querySelectorAll(".doc-link")) {
           if (el.dataset.path === path) el.setAttribute("aria-current", "true");

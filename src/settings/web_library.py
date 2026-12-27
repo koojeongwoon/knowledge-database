@@ -167,14 +167,27 @@ def create_library_router(authenticate, factory=runtime):
         q: str = Query("", max_length=300),
         scope: Literal["mine", "shared", "archive", "storage"] = "mine",
         section: Literal["all", "qa", "topics"] = "all",
-        page: int = Query(1, ge=1, le=1000000),
+        page: int | None = Query(None, ge=1, le=1000000),
+        cursor: str | None = Query(None, min_length=1, max_length=4096),
+        include_total: bool | None = None,
         size: int = Query(20, ge=1, le=50),
         semantic: bool = False,
         ws=Depends(session),
     ):
         return catalog.search(
-            ws, query=q, scope=scope, section=section, page=page, size=size, semantic=semantic
+            ws, query=q, scope=scope, section=section, page=page, size=size, semantic=semantic,
+            cursor=cursor, include_total=include_total,
         )
+
+    @router.get("/search/count")
+    def count_search(
+        q: str = Query("", max_length=300),
+        scope: Literal["mine", "shared", "archive", "storage"] = "mine",
+        section: Literal["all", "qa", "topics"] = "all",
+        semantic: bool = False,
+        ws=Depends(session),
+    ):
+        return catalog.search(ws, query=q, scope=scope, section=section, semantic=semantic, count_only=True)
 
     @router.get("/graph")
     def graph(ws=Depends(session)):

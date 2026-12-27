@@ -834,7 +834,7 @@ def test_upgrade_v29_preserves_originals_and_isolates_implicit_public_data(datab
                 assert reports[0] == [(29,)]
                 assert reports[1] == [(4, 1, 1, 1, 3)]
             assert run_database_migrations(db, [m for m in MIGRATIONS if m.version <= 31]) == [30, 31]
-            assert run_database_migrations(db) == [32, 33]
+            assert run_database_migrations(db) == [32, 33, 34]
             assert run_database_migrations(db) == []
             with db.cursor() as cur:
                 cur.execute("SELECT file_path FROM knowledge_live_documents WHERE explicitly_public")
@@ -1050,3 +1050,162 @@ def test_legacy_preview_deduplicates_exact_sections_in_first_chunk_order(library
     item = client.get("search", params={"scope": "shared", "q": path}, headers=headers).json()["items"][0]
     assert item["snippet"] == personal["items"][0]["snippet"]
     assert client.get(f"shared/{item['shared_id']}", headers=headers).json()["body"] == "한글\n\n가\n\n가\n\n끝"
+    with library.db.cursor() as cur:
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash)
+            VALUES (%s,%s,'목차','{}','개인 문서함 본문','v')
+        """, (library.owner, path))
+    projected = client.get("search", params={"scope": "shared", "q": "끝"}, headers=headers).json()
+    item = next(item for item in projected["items"] if item["path"] == path)
+    assert item["snippet"] == "한글"
+
+
+def _check_cursor_walk(client, filters, expected, key="path"):
+    size = 2
+    pages = [expected[i:i + size] for i in range(0, len(expected), size)]
+    request = dict(**filters, size=size, include_total=False)
+
+    def fetch(cursor, number):
+        params = dict(request, cursor=cursor) if cursor else request
+        response = client.get("search", params=params)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["page"] == number
+        assert [item[key] for item in data["items"]] == pages[number - 1]
+        assert bool(data["next_cursor"]) == (number < len(pages))
+        assert bool(data["prev_cursor"]) == (number > 1)
+        assert data["total"] is None
+        return data
+
+    page = fetch(None, 1)
+    for n in range(2, len(pages) + 1):
+        page = fetch(page["next_cursor"], n)
+    for n in reversed(range(1, len(pages))):
+        page = fetch(page["prev_cursor"], n)
+    assert client.get("search/count", params=filters).json()["total"] == len(expected)
+    return page["next_cursor"]
+
+
+def test_ranked_cursor_across_catalog_legacy_and_semantic_ties(library, client):
+    paths = [f"qa/cursor-{n}.md" for n in range(10)]
+    titles = ["별자리", "별자리", "별자리", "별자리 지도", "별자리 지도", "지도", "밤하늘", "지도", "기타", "기타"]
+    with library.db.cursor() as cur:
+        for n, (path, title) in enumerate(zip(paths, titles)):
+            body = "별자리" if n < 8 else "no match"
+            if n % 2 == 0:
+                cur.execute("""
+                    INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,
+                        content_hash,updated_at) VALUES (%s,%s,%s,'{}',%s,'v','2026-01-02')
+                """, (library.owner, path, title, body))
+            # Odd paths are unprojected. A stale chunk must not reintroduce a
+            # duplicate or let an old body match for a catalog path.
+            cur.execute("""
+                INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                    content_hash,updated_at) VALUES (%s,%s,%s,'qa','x',%s,'old','2026-01-02')
+            """, (library.owner, path, title, "별자리" if n % 2 == 0 else body))
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,
+                content_hash,updated_at,archived_at)
+            SELECT %s,'qa/past-'||i||'.md','별자리','{}','보관','v','2026-01-02',now()
+            FROM generate_series(1,3) i
+        """, (library.owner,))
+    filters = {"q": "별자리", "section": "qa"}
+    with patch("src.library.catalog.SearchFeedbackService") as feedback:
+        feedback.return_value.record_event.return_value = "test"
+        cursor = _check_cursor_walk(client, filters, paths[:8])
+        assert feedback.return_value.record_event.call_count == 7  # count has no side effects
+        assert all(len(call.args[2]) == 2 for call in feedback.return_value.record_event.call_args_list)
+        legacy = client.get("search", params=dict(filters, size=2, page=3)).json()
+        assert legacy["total"] == 8 and [item["path"] for item in legacy["items"]] == paths[4:6]
+        assert legacy["next_cursor"] and legacy["prev_cursor"]
+        assert client.get("search", params=dict(filters, size=2, cursor=cursor, include_total=True)).json()["total"] == 8
+        for changed in ({"page": 2}, {"q": "별"}, {"section": "all"}, {"scope": "archive"}, {"size": 1}):
+            params = dict(filters, size=2, cursor=cursor) | changed
+            assert client.get("search", params=params).status_code == 422
+        assert client.get("search", params=dict(filters, size=2, cursor=cursor),
+                          headers={"Authorization": "other"}).status_code == 422
+        with patch("src.library.catalog.create_wiki_searcher") as factory:
+            factory.return_value.search.return_value = [{"file_path": paths[n]} for n in [9, 2, 6, 4, 0]]
+            expected = [paths[n] for n in [2, 0, 1, 4, 3, 9, 6, 5, 7]]
+            _check_cursor_walk(client, dict(filters, semantic=True), expected)
+            assert factory.call_args.kwargs["owner_only"]
+    _check_cursor_walk(client, dict(filters, scope="archive"), [f"qa/past-{n}.md" for n in range(1, 4)])
+
+
+def test_cursor_survives_newer_insert_and_shared_same_path_ties(library, client):
+    path = f"topics/shared-{uuid4().hex}.md"
+    with library.db.cursor() as cur:
+        cur.execute("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,
+                content_hash,updated_at,visibility,raw_frontmatter)
+            SELECT %s||i,%s,'shared title','topic','x','text','v',NULL,'public',
+                   CASE WHEN i <= 5 THEN '{"visibility":"public"}'::jsonb ELSE '{}'::jsonb END
+            FROM generate_series(1,6) i RETURNING id
+        """, (library.owner, path))
+        ids = sorted(row[0] for row in cur.fetchall())[:5]
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash,updated_at)
+            SELECT %s,'qa/'||i||'.md','x','{}','y','v','2026-01-01' FROM generate_series(1,5) i
+        """, (library.owner,))
+    _check_cursor_walk(client, {"q": path, "scope": "shared"}, ids, "shared_id")
+    first = client.get("search?size=2").json()
+    assert first["total"] is None
+    with library.db.cursor() as cur:
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash,updated_at)
+            VALUES (%s,'qa/0.md','new','{}','y','v','2026-02-01')
+        """, (library.owner,))
+    second = client.get("search", params={"cursor": first["next_cursor"], "size": 2}).json()
+    assert [item["path"] for item in second["items"]] == ["qa/3.md", "qa/4.md"]
+    assert client.get("search/count").json()["total"] == 6
+
+
+def test_storage_cursor_preserves_unlisted_first_and_separate_totals(library, client):
+    paths = [f"qa/file-{n}.md" for n in range(5)]
+    for path in paths:
+        library.storage.write_text(path, "text")
+    with library.db.cursor() as cur:
+        cur.executemany("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash)
+            VALUES (%s,%s,'listed','{}','text','v')
+        """, [(library.owner, paths[i]) for i in (1, 4)])
+    with patch.object(library.storage, "read_text", side_effect=AssertionError):
+        _check_cursor_walk(client, {"scope": "storage"}, [paths[i] for i in (3, 2, 0, 4, 1)])
+        assert client.get("search/count?scope=storage").json() == {"total": 5, "unlisted": 3}
+
+
+def test_bm25_probe_retries_for_stale_archived_and_private_hits(library):
+    from src.retrieval.infrastructure.retrieval_repository import PostgresRetrievalRepository
+
+    repo = PostgresRetrievalRepository(library.db, owner_only=True)
+    word = "bmprobe" + uuid4().hex[:10]
+    mine, other = library.owner, "other-" + uuid4().hex
+    with library.db.cursor() as cur:
+        cur.execute("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,content_hash)
+            SELECT CASE WHEN i < 7 THEN %s ELSE %s END,'qa/high-'||i,'high','qa',
+                   repeat(%s||' ',10),'','v' FROM generate_series(1,40) i
+        """, (mine, other, word))
+        cur.execute("""
+            INSERT INTO knowledge_library_documents(owner_id,file_path,title,metadata,body,content_hash,archived_at)
+            SELECT %s,'qa/high-'||i,'old','{}','',CASE WHEN i>3 THEN 'edited' ELSE 'v' END,
+                   CASE WHEN i<=3 THEN now() END FROM generate_series(1,6) i
+        """, (mine,))
+        cur.execute("""
+            INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,parent_content,content_hash)
+            SELECT %s,'qa/live-'||i,'low','qa',%s||repeat(' text',20*i),'','v' FROM generate_series(1,3) i
+        """, (mine, word))
+        cur.execute("""
+            SELECT file_path, paradedb.score(id) AS rank FROM knowledge_documents
+            WHERE id @@@ paradedb.parse(%s) ORDER BY rank DESC
+        """, (word,))
+        ranked = cur.fetchall()
+        assert len(ranked) == 43 and all(path.startswith("qa/high-") for path, _ in ranked[:4])
+        eligible = [(path, score) for path, score in ranked if path.startswith("qa/live-")]
+        cur.execute(repo._bm25_sql(), dict(query=word, owner=mine, limit=2, probe=4))
+        assert [(row[1], row[-1]) for row in cur.fetchall()] == eligible[:2]
+    for k in (1, 2, 10):
+        hits = repo.keyword_search(word, k)
+        assert [(hit["file_path"], hit["rank"]) for hit in hits] == eligible[:k]
+    with patch.object(repo, "_get_owner_id", return_value="unrelated"):
+        assert repo.keyword_search(word, 2) == []
