@@ -2,6 +2,14 @@ from collections import defaultdict
 from typing import List, Dict, Any
 
 
+DocumentKey = tuple[str, str] | str
+
+
+def document_key(document: dict[str, Any]) -> DocumentKey:
+    path = document["file_path"]
+    return (document["owner_id"], path) if "owner_id" in document else path
+
+
 class Query:
     """사용자가 입력한 질문 정보를 캡슐화한 Value Object"""
     def __init__(self, text: str):
@@ -91,14 +99,14 @@ class GraphExpansionPolicy:
         vector_threshold: float = 0.5,
         lexical_threshold: float = 0.05,
         max_seeds: int = 2,
-    ) -> List[str]:
+    ) -> List[DocumentKey]:
         paths = []
         for document in documents:
             if (
                 float(document.get("vector_similarity", 0.0)) >= vector_threshold
                 or float(document.get("lexical_rank", 0.0)) >= lexical_threshold
             ):
-                paths.append(document["file_path"])
+                paths.append(document_key(document))
             if len(paths) >= max_seeds:
                 break
         return paths
@@ -115,14 +123,14 @@ class RankFusion:
         """Reciprocal Rank Fusion 알고리즘 결합 연산 규칙 (도메인 정책 격리)"""
         # 최종 응답이 파일 단위인 만큼 fusion도 파일 단위로 계산한다. 같은 문서의
         # vector/keyword 최고 청크가 달라도 두 검색 경로의 합의가 보존된다.
-        scores: Dict[str, float] = defaultdict(float)
-        doc_map: Dict[str, Dict[str, Any]] = {}
-        source_map: Dict[str, List[str]] = defaultdict(list)
+        scores: Dict[DocumentKey, float] = defaultdict(float)
+        doc_map: Dict[DocumentKey, Dict[str, Any]] = {}
+        source_map: Dict[DocumentKey, List[str]] = defaultdict(list)
         seen_vector_files = set()
         seen_keyword_files = set()
 
         for rank, doc in enumerate(vector_results):
-            key = doc["file_path"]
+            key = document_key(doc)
             if key in seen_vector_files:
                 continue
             seen_vector_files.add(key)
@@ -133,7 +141,7 @@ class RankFusion:
             source_map[key].append("vector")
 
         for rank, doc in enumerate(keyword_results):
-            key = doc["file_path"]
+            key = document_key(doc)
             if key in seen_keyword_files:
                 continue
             seen_keyword_files.add(key)

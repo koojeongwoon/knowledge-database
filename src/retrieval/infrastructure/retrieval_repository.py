@@ -1,5 +1,5 @@
+from src.retrieval.domain.model import DocumentKey
 import json
-import os
 import re
 from typing import Dict, List, Any
 from pgvector import Vector
@@ -52,8 +52,8 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                 FROM knowledge_documents
                 WHERE id @@@ paradedb.parse(%s)
             ), matches AS MATERIALIZED (
-                SELECT d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
-                       d.content, d.parent_content, d.raw_frontmatter, d.owner_id,
+                SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
+                       d.content, d.parent_content, d.raw_frontmatter,
                        lexical.rank
                 FROM knowledge_live_documents d
                 JOIN lexical ON lexical.id = d.id
@@ -63,7 +63,7 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                 ORDER BY rank DESC
                 LIMIT %s
             )
-            SELECT d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
+            SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
                    d.content, d.parent_content, d.raw_frontmatter,
                    COALESCE(c.citation_count, 0) AS citation_count, d.rank
             FROM matches d
@@ -74,7 +74,7 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                 cur.execute(sql_bm25, (search_query, owner_id, limit))
             except Exception:
                 sql_fallback = f"""
-                SELECT d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
+                SELECT d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags,
                        d.content, d.parent_content, d.raw_frontmatter,
                        COALESCE(c.citation_count, 0) AS citation_count,
                        ts_rank(
@@ -109,7 +109,7 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
         with self.db_manager.cursor() as cur:
             query = f"""
             SELECT 
-                d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags, d.content, d.parent_content, d.raw_frontmatter,
+                d.owner_id, d.file_path, d.chunk_index, d.doc_type, d.title, d.description, d.tags, d.content, d.parent_content, d.raw_frontmatter,
                 (1 - (d.embedding <=> %b)) AS similarity,
                 COALESCE(c.citation_count, 0) AS citation_count
             FROM knowledge_live_documents d
@@ -130,71 +130,44 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                 results.append(doc)
             return results
 
-    def get_connected_documents(self, file_paths: List[str], limit: int = 3) -> List[Dict[str, Any]]:
+    def get_connected_documents(self, file_paths: List[DocumentKey], limit: int = 3) -> List[Dict[str, Any]]:
         if not file_paths:
             return []
             
         owner_id = self._get_owner_id()
         with self.db_manager.cursor() as cur:
-            query_edges = f"""
-            SELECT target_topic, MAX(weight) as weight, ARRAY_AGG(DISTINCT source_path) AS source_paths
-            FROM knowledge_edges e
-            WHERE source_path = ANY(%s)
-              AND source_path NOT LIKE 'baselines/%%'
-              AND source_path NOT LIKE 'baseline-drafts/%%'
-              AND EXISTS (SELECT 1 FROM knowledge_live_documents doc
-                          WHERE doc.file_path=e.source_path AND doc.owner_id=e.owner_id
-                            AND {self._access("doc.")})
-            GROUP BY target_topic
-            ORDER BY weight DESC
-            LIMIT %s;
-            """
-            cur.execute(query_edges, (file_paths, owner_id, limit))
-            edges_rows = cur.fetchall()
-            
-            if not edges_rows:
-                return []
-                
-            topic_to_weight = {row[0].lower(): row[1] for row in edges_rows}
-            topic_to_sources = {row[0].lower(): row[2] for row in edges_rows}
-            topics_lower = list(topic_to_weight.keys())
-            path_patterns = [f"%/{topic}.md" for topic in topics_lower]
-                
-            query_docs = f"""
-            SELECT file_path, doc_type, title, description, tags, content, parent_content
-            FROM knowledge_live_documents
-            WHERE chunk_index = 0
-              AND file_path NOT LIKE 'baselines/%%'
-              AND file_path NOT LIKE 'baseline-drafts/%%'
-              AND {self._access("")}
-              AND (
-                LOWER(title) = ANY(%s) OR
-                LOWER(file_path) LIKE ANY(%s)
-            );
-            """
-            cur.execute(query_docs, (owner_id, topics_lower, path_patterns))
-            
+            seeds = [(owner_id, key) if isinstance(key, str) else key for key in file_paths]
+            cur.execute(f"""
+                WITH edges AS (
+                    SELECT e.owner_id, lower(e.target_topic) AS target, max(e.weight) AS weight,
+                           array_agg(DISTINCT e.source_path) AS sources
+                    FROM knowledge_edges e
+                    JOIN unnest(%s::text[], %s::text[]) AS seed(owner_id, path)
+                      ON seed.owner_id=e.owner_id AND seed.path=e.source_path
+                    WHERE e.source_path NOT LIKE 'baselines/%%'
+                      AND e.source_path NOT LIKE 'baseline-drafts/%%'
+                      AND EXISTS (SELECT FROM knowledge_live_documents doc
+                                  WHERE doc.file_path=e.source_path AND doc.owner_id=e.owner_id
+                                    AND {self._access("doc.")})
+                    GROUP BY e.owner_id, lower(e.target_topic)
+                    ORDER BY weight DESC, e.owner_id, target LIMIT %s
+                )
+                SELECT d.owner_id, d.file_path, d.doc_type, d.title, d.description, d.tags,
+                       d.content, d.parent_content, e.weight AS edge_weight,
+                       e.target AS graph_target, e.sources AS graph_sources
+                FROM edges e JOIN knowledge_live_documents d ON d.owner_id=e.owner_id
+                WHERE d.chunk_index=0 AND {self._access()}
+                  AND d.file_path NOT LIKE 'baselines/%%'
+                  AND d.file_path NOT LIKE 'baseline-drafts/%%'
+                  AND (lower(d.title)=e.target OR
+                       right(lower(d.file_path), length(e.target)+4)='/' || e.target || '.md')
+                ORDER BY e.weight DESC, d.owner_id, d.file_path, e.target
+                LIMIT %s
+            """, ([key[0] for key in seeds], [key[1] for key in seeds], owner_id, limit, owner_id, limit))
             columns = [col[0] for col in cur.description]
-            results = []
-            for row in cur.fetchall():
-                doc = dict(zip(columns, row))
-                t_title = doc["title"].lower()
-                t_filename = os.path.splitext(os.path.basename(doc["file_path"]))[0].lower()
-                
-                weight = 1.0
-                if t_title in topic_to_weight:
-                    weight = topic_to_weight[t_title]
-                elif t_filename in topic_to_weight:
-                    weight = topic_to_weight[t_filename]
-                    
-                doc["edge_weight"] = weight
-                matched_topic = t_title if t_title in topic_to_weight else t_filename
-                doc["graph_target"] = matched_topic
-                doc["graph_sources"] = topic_to_sources.get(matched_topic, [])
-                results.append(doc)
-            return results
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
 
-    def increment_citation_count(self, file_paths: List[str]) -> None:
+    def increment_citation_count(self, file_paths: List[DocumentKey]) -> None:
         """RAG 검색 결과로 인용된 문서들의 인용 횟수를 1 증가시킵니다."""
         if self.owner_only or not file_paths:
             return
@@ -204,6 +177,12 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         owner_id = self._get_owner_id()
         
+        # Viewer-scoped counters must never charge an unrelated same-path note
+        # or write into another user's namespace.
+        paths = [key if isinstance(key, str) else key[1] for key in file_paths
+                 if isinstance(key, str) or key[0] == owner_id]
+        if not paths:
+            return
         # Collapse duplicates while preserving one increment per input occurrence.
         # A stable row order also prevents opposite lock acquisition orders.
         with self.db_manager.cursor() as cur:
@@ -215,4 +194,4 @@ class PostgresRetrievalRepository(BaseRetrievalRepository):
                 ON CONFLICT (owner_id, file_path) DO UPDATE SET
                     citation_count = knowledge_citations.citation_count + EXCLUDED.citation_count,
                     last_cited_at = EXCLUDED.last_cited_at
-            """, (now, owner_id, file_paths))
+            """, (now, owner_id, paths))

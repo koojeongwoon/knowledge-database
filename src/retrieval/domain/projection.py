@@ -1,5 +1,6 @@
 from typing import Any, Sequence
 
+from src.retrieval.domain.model import DocumentKey, document_key
 from src.retrieval.domain.policy import RetrievalPolicy
 
 
@@ -25,18 +26,21 @@ def filter_candidates(
 
 def project_direct_documents(
     documents: Sequence[dict[str, Any]], limit: int,
-) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+) -> tuple[list[dict[str, Any]], tuple[DocumentKey, ...]]:
     projected: list[dict[str, Any]] = []
-    paths: list[str] = []
-    seen: set[str] = set()
+    paths: list[DocumentKey] = []
+    seen: set[DocumentKey] = set()
+    if limit <= 0:
+        return [], ()
     for document in documents:
-        path = document["file_path"]
+        path = document_key(document)
         if path in seen:
             continue
         seen.add(path)
         paths.append(path)
         projected.append({
-            "file_path": path,
+            "file_path": document["file_path"],
+            **({"owner_id": document["owner_id"]} if "owner_id" in document else {}),
             "doc_type": document["doc_type"],
             "title": document["title"],
             "description": document.get("description", ""),
@@ -61,7 +65,7 @@ def project_direct_documents(
 
 
 def project_graph_context(
-    documents: Sequence[dict[str, Any]], direct_paths: set[str],
+    documents: Sequence[dict[str, Any]], direct_paths: set[DocumentKey],
 ) -> list[dict[str, Any]]:
     return [
         {
@@ -78,5 +82,5 @@ def project_graph_context(
             "retrieval_kind": "graph",
         }
         for document in documents
-        if document["file_path"] not in direct_paths
+        if document_key(document) not in direct_paths
     ]

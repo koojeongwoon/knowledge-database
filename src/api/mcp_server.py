@@ -1,6 +1,7 @@
 import os
 import sys
-from typing import Any, Dict, List, Optional, cast
+from pydantic import Field
+from typing import Annotated, Any, Dict, List, Optional, cast
 
 
 # 프로젝트 루트 디렉토리를 Python Path에 추가하여 절대 import 호환성 확보
@@ -88,7 +89,7 @@ mcp = FastMCP(
 )
 
 @mcp.tool(name="search_wiki_knowledge")
-async def search_wiki_knowledge(query: str, limit: int = 5) -> str:
+async def search_wiki_knowledge(query: str, limit: Annotated[int, Field(ge=1, le=50)] = 5) -> str:
     """
     개인 지식베이스(옵시디언 위키)에서 자연어 검색을 수행하고 
     관련성이 높은 마크다운 지식 조각 및 인용 정보를 반환합니다.
@@ -118,7 +119,7 @@ def confirm_knowledge_baseline(draft_id: str) -> str:
 
 
 @mcp.tool(name="search_knowledge_baseline")
-async def search_knowledge_baseline(query: str, release_id: str, limit: int = 5) -> str:
+async def search_knowledge_baseline(query: str, release_id: str, limit: Annotated[int, Field(ge=1, le=50)] = 5) -> str:
     """지정한 확정 기준본만 검색하며 일반 지식으로 자동 fallback하지 않습니다."""
     return await mcp_work_pool.run(search_wiki_knowledge_baseline, query, release_id, limit)
 

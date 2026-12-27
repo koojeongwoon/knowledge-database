@@ -972,3 +972,26 @@ def test_storage_only_originals_are_discoverable_without_writes_or_reindex(libra
     with patch.object(storage, "list_files", side_effect=ConnectionError()):
         assert client.get("search?scope=storage").status_code == 503
         assert client.get("search").json()["total"] == 2
+
+
+def test_same_path_shared_graph_and_counters(library):
+    from src.retrieval.infrastructure.retrieval_repository import PostgresRetrievalRepository
+
+    repo = PostgresRetrievalRepository(library.db)
+    mine, other = library.owner, "s-" + uuid4().hex
+    path = "topics/collision.md"
+    with library.db.cursor() as cur:
+        for owner in (mine, other):
+            for name in ("collision", "destination"):
+                cur.execute("""
+                    INSERT INTO knowledge_documents(owner_id,file_path,title,doc_type,content,
+                        parent_content,content_hash,raw_frontmatter,visibility)
+                    VALUES (%s,%s,%s,'topic','collisionword','text','v','{"visibility":"public"}','public')
+                """, (owner, f"topics/{name}.md", name))
+            cur.execute("INSERT INTO knowledge_edges(owner_id,source_path,target_topic) VALUES (%s,%s,'destination')",
+                        (owner, path))
+    assert {d["owner_id"] for d in repo.keyword_search("collisionword")} == {mine, other}
+    assert [d["owner_id"] for d in repo.get_connected_documents([(other, path)])] == [other]
+    repo.increment_citation_count([(mine, path), (other, path)])
+    assert library.rows("SELECT owner_id,citation_count FROM knowledge_citations WHERE file_path=%s",
+                        (path,)) == [(mine, 1)]
