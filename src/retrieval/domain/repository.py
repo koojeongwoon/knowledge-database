@@ -1,3 +1,4 @@
+from src.retrieval.domain.model import DocumentKey
 from abc import ABC, abstractmethod
 from typing import Dict, List, Any
 
@@ -12,10 +13,10 @@ class BaseRetrievalRepository(ABC):
         pass
 
     @abstractmethod
-    def get_connected_documents(self, file_paths: List[str], limit: int = 3) -> List[Dict[str, Any]]:
+    def get_connected_documents(self, file_paths: List[DocumentKey], limit: int = 3) -> List[Dict[str, Any]]:
         pass
 
     @abstractmethod
-    def increment_citation_count(self, file_paths: List[str]) -> None:
+    def increment_citation_count(self, file_paths: List[DocumentKey]) -> None:
         """RAG 검색 결과로 인용된 문서들의 인용 횟수를 1 증가시킵니다."""
         pass

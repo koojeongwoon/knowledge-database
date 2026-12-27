@@ -44,6 +44,21 @@ class ScopedIndexingTests(unittest.TestCase):
         self.assertIs(indexer.observer, observer)
         repository_factory.assert_called_once_with(db_manager)
 
+    def test_unchanged_topics_are_checked_in_bounded_batches(self):
+        from src.indexing.domain.inventory import IndexingInventory, TopicSyncCommand
+
+        topics = tuple(TopicSyncCommand(str(i), "a", f"topics/a/{i}.md") for i in range(1001))
+        entries = tuple((topic.file_path, "same") for topic in topics)
+        self.indexer.inventory_collector = MagicMock()
+        self.indexer.inventory_collector.collect.return_value = IndexingInventory(
+            hash_entries=entries, topic_sync_commands=topics,
+        )
+        self.indexer.repository.get_all_file_hashes.return_value = dict(entries)
+        assert self.indexer.run_indexing()["skipped"] == 1001
+        calls = self.indexer.repository.upsert_topics.call_args_list
+        assert [len(call.args[0]) for call in calls] == [500, 500, 1]
+        self.indexer.repository.upsert_topic.assert_not_called()
+
     def setUp(self):
         self.indexer = WikiIndexer.__new__(WikiIndexer)
         self.indexer.target_dirs = ["qa", "topics", "assets", "attachments"]
@@ -165,6 +180,7 @@ class ScopedIndexingTests(unittest.TestCase):
             "frontmatter": {"title": "TDD", "type": "TopicSummary"},
             "body": "body",
         }
+        self.indexer.repository.upsert_topics.side_effect = RuntimeError("batch unavailable")
         self.indexer.repository.upsert_topic.side_effect = RuntimeError("db unavailable")
         self.indexer.repository.get_all_file_hashes.return_value = {
             path: "same-hash"

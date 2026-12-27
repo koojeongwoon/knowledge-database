@@ -1,6 +1,9 @@
 from abc import ABC, abstractmethod
 from typing import Dict, List, Any, Iterator
 
+from src.indexing.domain.inventory import TopicSyncCommand
+
+
 class BaseIndexingRepository(ABC):
     """지식 인덱싱 저장을 담당하는 도메인 인프라 인터페이스 계약"""
     @abstractmethod
@@ -39,6 +42,10 @@ class BaseIndexingRepository(ABC):
     @abstractmethod
     def upsert_topic(self, topic_name: str, category: str, file_path: str) -> None:
         pass
+
+    def upsert_topics(self, commands: list[TopicSyncCommand]) -> None:
+        for command in commands:
+            self.upsert_topic(command.topic_name, command.category, command.file_path)
 
     @abstractmethod
     def get_topic_by_name(self, topic_name: str) -> Any:

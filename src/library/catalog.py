@@ -50,6 +50,68 @@ _OWN = """
     SELECT c.*, NULL::int AS shared_id FROM knowledge_library_catalog c
     WHERE c.owner_id=%s AND (c.archived_at IS NOT NULL)=%s
 """
+# Keep bodies out of the window count and sort. Match each term in any
+# section of the same legacy revision, including sections beyond chunk zero.
+def _term_predicate(column, term, args):
+    if not re.search(r"[^\W_]{3}", term):
+        args.append(term)
+        return f"strpos({column},%s)>0"
+    literal = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    args.append("%" + literal + "%")
+    return f"{column} LIKE %s ESCAPE '!'"
+
+
+def _personal_source(owner, archived, terms, matches):
+    args = [owner, archived]
+    catalog = " AND ".join(_term_predicate("search_text", term, args) for term in terms)
+    if matches:
+        catalog = f"({catalog}) OR file_path=ANY(%s::text[])"
+        args.append(list(matches))
+    source = f"""
+        SELECT owner_id,file_path,title,metadata,content_hash,updated_at,opened_at,archived_at,
+               NULL::int AS shared_id, NULL::text AS body
+        FROM knowledge_library_documents
+        WHERE owner_id=%s AND (archived_at IS NOT NULL)=%s AND ({catalog})
+    """
+    if archived:
+        return source, args
+
+    args.append(owner)
+    predicates = []
+    for term in terms:
+        # For short Korean terms a first-section hit avoids scanning sibling chunks.
+        if not re.search(r"[^\W_]{3}", term):
+            args.extend([term, term])
+            predicates.append("""(
+                strpos(knowledge_chunk_text(d.title,d.file_path,d.raw_frontmatter,d.parent_content),%s)>0
+                OR EXISTS (SELECT FROM knowledge_documents k WHERE k.owner_id=d.owner_id
+                    AND k.file_path=d.file_path AND k.content_hash=d.content_hash AND k.chunk_index<>0
+                    AND strpos(lower(k.title || ' ' || k.parent_content),%s)>0)
+            )""")
+            continue
+        args.append(owner)
+        text = "knowledge_chunk_text(title,file_path,raw_frontmatter,parent_content)"
+        predicate = _term_predicate(text, term, args)
+        predicates.append(f"""(d.file_path,d.content_hash) IN (
+            SELECT file_path,content_hash FROM knowledge_documents WHERE owner_id=%s AND {predicate}
+        )""")
+    legacy = " AND ".join(predicates)
+    if matches:
+        legacy = f"({legacy}) OR d.file_path=ANY(%s::text[])"
+        args.append(list(matches))
+    return source + f"""
+        UNION ALL
+        SELECT d.owner_id,d.file_path,d.title,d.raw_frontmatter,d.content_hash,d.updated_at,
+               NULL,NULL,NULL,d.parent_content
+        FROM knowledge_documents d
+        WHERE d.owner_id=%s AND d.chunk_index=0
+          AND (d.file_path LIKE 'qa/%%' OR d.file_path LIKE 'topics/%%')
+          AND NOT EXISTS (SELECT FROM knowledge_library_documents l
+                          WHERE l.owner_id=d.owner_id AND l.file_path=d.file_path)
+          AND ({legacy})
+    """, args
+
+
 _SHARED = """
     SELECT owner_id, file_path, coalesce(raw_frontmatter->>'title',title) AS title,
            jsonb_build_object('visibility','public','tags',tags,'description',description,
@@ -150,11 +212,14 @@ def search(ws, *, query="", scope="mine", section="all", page=1, size=20, semant
     shared = scope == "shared"
     source = _SHARED if shared else _OWN
     args = [ws.owner] if shared else [ws.owner, scope == "archive"]
+    personal_search = bool(terms) and not shared
+    if personal_search:
+        source, args = _personal_source(ws.owner, scope == "archive", terms, matches)
     filters = []
     if section in ("qa", "topics"):
         filters.append("starts_with(c.file_path,%s)")
         args.append(section + "/")
-    if terms:
+    if shared and terms:
         # Do not use LIKE for user input. %, _ and quotes must be literal.
         filters.append("""(c.file_path=ANY(%s::text[]) OR NOT EXISTS (
             SELECT 1 FROM unnest(%s::text[]) AS term WHERE
@@ -178,6 +243,9 @@ def search(ws, *, query="", scope="mine", section="all", page=1, size=20, semant
         if terms or shared
         else "c.body"
     )
+    if personal_search:
+        preview = f"""coalesce((SELECT l.body FROM knowledge_library_documents l
+                       WHERE l.owner_id=c.owner_id AND l.file_path=c.file_path),({_LEGACY}),c.body)"""
     rows = ws.rows(
         f"""
         WITH selected AS ({source}), page AS (
