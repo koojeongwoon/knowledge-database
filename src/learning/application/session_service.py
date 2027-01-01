@@ -166,6 +166,9 @@ class LearningSessionService:
         staged = self.repository.stage_knowledge_candidates(owner_id, normalized_session_id, normalized)
         return {"candidates": staged, "count": len(staged), "requires_individual_approval": True}
 
+    def pending_candidate(self, owner_id: str, candidate_id: str) -> Dict[str, Any]:
+        return self.repository.pending_candidate(owner_id, normalized_uuid(candidate_id, "candidate_id"))
+
     def review_knowledge_candidate(
         self, owner_id: str, candidate_id: str, approved: bool, note: Optional[str] = None,
     ) -> Dict[str, Any]:

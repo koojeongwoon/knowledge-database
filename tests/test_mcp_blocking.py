@@ -8,7 +8,7 @@ from pydantic import Field
 
 import anyio
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from src.api.blocking import BlockingWorkPool, MCPBusyError
 from src.core.config import current_user_config
@@ -26,7 +26,7 @@ def test_sdk_search_keeps_event_loop_responsive_and_preserves_owner():
             assert release.wait(2)
             return "found"
 
-        server = FastMCP("test")
+        server = MCPServer("test")
         namespace = dict(Annotated=Annotated, Field=Field, mcp=server, mcp_work_pool=BlockingWorkPool(2, 1, .2),
                          retrieve_wiki_knowledge=search, search_wiki_knowledge_baseline=search)
         tree = ast.parse(Path("src/api/mcp_server.py").read_text())
@@ -42,7 +42,7 @@ def test_sdk_search_keeps_event_loop_responsive_and_preserves_owner():
                 current_user_config.reset(token)
 
         for tool in await server.list_tools():
-            bounds = tool.inputSchema["properties"]["limit"]
+            bounds = tool.input_schema["properties"]["limit"]
             assert (bounds["minimum"], bounds["maximum"]) == (1, 50)
 
         first = asyncio.create_task(request("alice", "search_wiki_knowledge", {"query": "q"}))
