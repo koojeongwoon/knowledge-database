@@ -45,7 +45,7 @@ def _shared_client(factory):
 
 
 @_shared_client
-def WikiCacheManager() -> BaseCacheManager:
+def WikiCacheManager() -> RedisCacheManager:
     """지식베이스 전용 Redis 캐시 매니저를 생성합니다.
 
     인스턴스: redis-wiki-cache-service (infra 네임스페이스)
