@@ -188,6 +188,30 @@ Knowledge 서버가 질문을 만들고 클라이언트가 확인 폼을 표시�
 
 단일 프로세스에서 `KNOWLEDGE_MCP_STATE_KEY`를 생략하면 기동할 때마다 임시 키를 생성합니다. 재시작 전에 받은 확인 요청은 다시 시작해야 합니다. 여러 프로세스나 복제본을 사용할 때는 32바이트 이상의 난수로 생성한 동일한 비밀값을 모든 프로세스에 주입하고 같은 Redis를 사용하세요. 비밀값을 저장소에 커밋하지 마세요.
 
+### 비동기 작업 (MCP Tasks)
+
+Knowledge는 [MCP 2026-07-28 Tasks 확장](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)을 지원합니다. 클라이언트가 해당 요청에 `io.modelcontextprotocol/tasks`를 선언하면 아래 도구에서 작업 ID를 받을 수 있습니다. 선언하지 않은 경우 기존 호출과 확인 절차를 유지합니다.
+
+| 도구 | 실행 시점 | 작업 완료의 의미 |
+| --- | --- | --- |
+| `commit_new_knowledge` | 폼 확인 후 | 기존 저장 절차의 결과를 반환합니다. 자동 색인은 기존 큐에서 이어집니다. |
+| `review_learning_knowledge_candidate` | 승인 또는 거절 동작을 폼에서 확인한 후 | 해당 후보의 검토 상태를 변경합니다. 실제 저장은 별도 절차입니다. |
+| `prepare_learning_session` | 접수 후 | 기존 학습 팩과 진단 질문을 반환합니다. |
+
+직접 호출하는 `run_database_indexing`은 일반 도구로 유지합니다. 저장한 문서를 다시 색인할 필요가 없습니다.
+
+1. 기존 도구 호출에서 `resultType=task`가 오면 `taskId`를 기록합니다. 이후 요청에도 같은 사용자 인증과 Tasks 기능 선언이 필요합니다. Gateway를 통해 받은 ID는 같은 Gateway에서 사용합니다.
+2. `tasks/get`에서 `input_required`가 오면 `inputRequests`의 확인 폼을 사용자에게 표시합니다. 같은 키에 대한 실제 응답을 `tasks/update`의 `inputResponses`로 보냅니다. 확인은 5분 동안 한 번만 유효합니다. 확인 대상이 바뀌면 실행하지 않습니다.
+3. `pollIntervalMs`에 맞춰 다시 조회합니다. `completed`는 도구가 응답했다는 뜻이므로 `result.isError`도 확인합니다. `failed`라면 기록을 확인한 후 재시도 여부를 결정합니다. 저장 요청을 다시 보낼 때는 처음 지정한 `client_request_id`를 유지합니다.
+4. `tasks/cancel`로 입력 대기와 실행 대기를 취소할 수 있습니다. 이미 시작한 저장·승인은 반영될 수 있으므로 최종 상태를 조회합니다.
+
+#### 운영과 복구
+
+- 마이그레이션 35가 `knowledge_mcp_tasks`를 생성합니다. 기존 `SETTINGS_ENCRYPTION_KEY`가 있어야 확장을 제공합니다. 모든 복제본과 재시작 후에도 같은 키를 사용합니다. 비활성화 전에는 작업을 마무리하고 `KNOWLEDGE_MCP_TASKS_ENABLED=false`를 설정합니다.
+- 작업용 확인은 PostgreSQL에서 처리합니다. 원래의 확인 전용 호출은 위의 Redis 경로를 사용합니다. 작업에 사용자 인증 토큰을 보관하지 않습니다. 작업용 입력과 결과는 암호화하고 실행 직전에 사용자와 접근 권한의 상태 및 버전을 다시 확인합니다. IAM 상태 동기화가 지연되면 큐 대기를 유지합니다.
+- 활성 작업은 사용자당 8개, 전체 64개로 제한합니다. 프로세스당 한 번에 한 건, 전체 최대 두 건을 실행합니다. 저장하는 입력은 확인 질문을 포함해 128KiB, 결과는 256KiB까지입니다. 최대 1,024건을 24시간까지 보관하고 만료된 기록은 한 번에 64개씩 정리합니다.
+- 재시작 후 입력 대기와 실행 대기를 이어갑니다. 실행 중인 작업의 15분 임대가 만료되면 읽기 전용 학습 세션 준비만 한 번 더 시도합니다. 결과가 불확실한 저장이나 승인 요청은 실패로 표시하고 자동 재실행하지 않습니다.
+
 ### 새 지식 기록
 
 도구: `commit_new_knowledge`
@@ -923,7 +947,7 @@ Blind query, answer, prediction 파일은 Git ignore 대상입니다.
 
 Alembic이나 SQLAlchemy migration 대신 `src/core/database/migrations.py`의 버전 migration을 사용합니다. PostgreSQL advisory lock으로 여러 인스턴스의 동시 실행을 직렬화하고 `knowledge_schema_migrations`에 이력을 저장합니다.
 
-현재 스키마 버전은 31입니다.
+현재 스키마 버전은 35입니다.
 
 | 버전 | 내용 |
 | --- | --- |
@@ -952,6 +976,8 @@ Alembic이나 SQLAlchemy migration 대신 `src/core/database/migrations.py`의 �
 | 27~29 | IAM 사용자 상태와 서비스 이용 권한 반영 |
 | 30 | 문서 목록·이력, 저장 요청, 검토, 공개 검색 뷰와 색인 작업 식별자 |
 | 31 | 기준본 검토 원문, 버전 제약, 검색 키, 사용·내보내기 이력 |
+| 32~34 | 지식 그래프 조회와 문서 검색·페이지 이동을 위한 인덱스 |
+| 35 | MCP 작업 상태와 암호화한 입력·결과, 승인 유효 시간과 실행 임대 |
 
 ## Kubernetes 배포
 
