@@ -10,6 +10,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import InputRequiredResult
 from src.api.confirmation import confirm, review_question, save_question, state_security
+from src.api.mcp_tasks import TaskRuntime, confirm_review, confirm_save, create_tasks
 from src.api.agent_tool import (
     retrieve_wiki_knowledge,
     commit_wiki_knowledge,
@@ -47,8 +48,10 @@ try:
 finally:
     database_manager.close()
 
+tasks = create_tasks()
 mcp = MCPServer(
     "LLM-Wiki",
+    extensions=[tasks] if tasks else [],
     request_state_security=state_security(),
     instructions="""
     [지식베이스(LLM-Wiki) 사용 지침]
@@ -418,13 +421,33 @@ def run_database_indexing(file_paths: List[str]) -> str:
     """
     return run_wiki_indexing(file_paths=file_paths)
 
-# Re-authenticate every MCP round. No cross-request transport or worker holds a user's context.
+
+# Register only operations with a defined confirmation and recovery policy.
+def register_task_tools(extension):
+    def save(identity, args):
+        return commit_wiki_knowledge(**{
+            **args, "visibility": args["visibility"] or "private",
+            "client_request_id": (args["client_request_id"] if args["client_request_id"] is not None
+                                  else f"task:{identity.task_id}"),
+        })
+
+    extension.register(commit_new_knowledge, save, confirmation=confirm_save)
+    extension.register(review_learning_knowledge_candidate,
+                       lambda _, args: review_wiki_learning_knowledge_candidate(**args), confirmation=confirm_review)
+    extension.register(prepare_learning_session, lambda _, args: prepare_learning_session(**args), repeatable=True)
+
+
+if tasks:
+    register_task_tools(tasks)
+
+
+# Re-authenticate every MCP round. No worker holds a user's request context.
 mcp_http_app = mcp.streamable_http_app(host="0.0.0.0", stateless_http=True)
 
 # Streamable HTTP App에 순수 ASGI 미들웨어를 감싸서 최종 app 생성
 mcp_app = MCPAuthMiddleware(mcp_http_app)
 from src.core.logging.queue_metrics import MetricsLifecycle
-app = MetricsLifecycle(SettingsPathDispatcher(settings_app, mcp_app))
+app = MetricsLifecycle(TaskRuntime(SettingsPathDispatcher(settings_app, mcp_app), tasks))
 
 from src.core.event.lifecycle_consumer import IamUserLifecycleConsumer
 lifecycle_consumer = IamUserLifecycleConsumer()

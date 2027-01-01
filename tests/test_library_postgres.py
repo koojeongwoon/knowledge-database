@@ -834,7 +834,7 @@ def test_upgrade_v29_preserves_originals_and_isolates_implicit_public_data(datab
                 assert reports[0] == [(29,)]
                 assert reports[1] == [(4, 1, 1, 1, 3)]
             assert run_database_migrations(db, [m for m in MIGRATIONS if m.version <= 31]) == [30, 31]
-            assert run_database_migrations(db) == [32, 33, 34]
+            assert run_database_migrations(db) == [32, 33, 34, 35]
             assert run_database_migrations(db) == []
             with db.cursor() as cur:
                 cur.execute("SELECT file_path FROM knowledge_live_documents WHERE explicitly_public")

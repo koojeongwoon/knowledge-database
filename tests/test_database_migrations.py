@@ -45,6 +45,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(applied, [migration.version for migration in MIGRATIONS])
         sql = "\n".join(manager.cursors[0].statements)
+        self.assertIn("CREATE TABLE knowledge_mcp_tasks", sql)
         self.assertIn("CREATE TABLE IF NOT EXISTS knowledge_documents", sql)
         self.assertIn("CREATE TABLE IF NOT EXISTS knowledge_indexing_jobs", sql)
         self.assertIn("CREATE TABLE IF NOT EXISTS knowledge_user_settings", sql)
