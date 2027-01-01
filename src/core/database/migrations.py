@@ -1259,6 +1259,37 @@ def _index_catalog_search(cur) -> None:
     """)
 
 
+def _create_mcp_tasks(cur) -> None:
+    cur.execute("""
+        CREATE TABLE knowledge_mcp_tasks (
+            id uuid PRIMARY KEY,
+            owner_id varchar(50) NOT NULL REFERENCES knowledge_users(user_id) ON DELETE CASCADE,
+            user_version bigint NOT NULL,
+            access_version bigint,
+            tool varchar(128) NOT NULL,
+            phase text NOT NULL
+                CHECK (phase IN ('input_required','queued','running','completed','failed','cancelled')),
+            sealed bytea CHECK (octet_length(sealed) <= 360000),
+            input_key uuid,
+            review_until timestamptz,
+            repeatable boolean NOT NULL,
+            attempts smallint NOT NULL DEFAULT 0,
+            cancel_requested boolean NOT NULL DEFAULT false,
+            lease uuid,
+            lease_until timestamptz,
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            expires_at timestamptz NOT NULL,
+            CHECK ((phase='input_required') = (input_key IS NOT NULL AND review_until IS NOT NULL)),
+            CHECK ((phase='running') = (lease IS NOT NULL AND lease_until IS NOT NULL)),
+            CHECK ((phase IN ('failed','cancelled')) = (sealed IS NULL))
+        )
+    """)
+    cur.execute("CREATE INDEX knowledge_mcp_tasks_expiry ON knowledge_mcp_tasks(expires_at)")
+    cur.execute("CREATE INDEX knowledge_mcp_tasks_owner ON knowledge_mcp_tasks(owner_id, phase)")
+    cur.execute("CREATE INDEX knowledge_mcp_tasks_work ON knowledge_mcp_tasks(phase, updated_at)")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create_core_schema", _create_core_schema),
     Migration(2, "upgrade_legacy_multitenancy", _upgrade_legacy_multitenancy),
@@ -1294,6 +1325,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(32, "index_graph_lookup", _index_graph_lookup),
     Migration(33, "index_catalog_search", _index_catalog_search),
     Migration(34, "catalog_keyset_indexes", create_catalog_indexes),
+    Migration(35, "durable_mcp_tasks", _create_mcp_tasks),
 )
 
 
