@@ -7,7 +7,9 @@ from typing import Annotated, Any, Dict, List, Optional, cast
 # 프로젝트 루트 디렉토리를 Python Path에 추가하여 절대 import 호환성 확보
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import InputRequiredResult
+from src.api.confirmation import confirm, review_question, save_question, state_security
 from src.api.agent_tool import (
     retrieve_wiki_knowledge,
     commit_wiki_knowledge,
@@ -45,16 +47,16 @@ try:
 finally:
     database_manager.close()
 
-# FastMCP 서버 이름: LLM-Wiki
-mcp = FastMCP(
+mcp = MCPServer(
     "LLM-Wiki",
-    host="0.0.0.0",
+    request_state_security=state_security(),
     instructions="""
     [지식베이스(LLM-Wiki) 사용 지침]
     1. 사용자가 개인적인 메모, 업무, 기획, 아이디어, 과거 대화 이력, 혹은 기술적 질문 등
        개인 지식베이스 내의 정보 조회가 필요한 모든 질문을 하면,
        답변하기 전에 반드시 'search_wiki_knowledge' 도구를 실행하여 관련 정보를 먼저 검색하십시오.
     2. 새로운 지식, 노하우, 업무 규칙 등이 도출되거나 사용자가 지식 기록을 원하면 'commit_new_knowledge'를 사용하십시오.
+       지식 저장과 학습 후보 검토는 사용자가 직접 확인 폼을 제출해야 합니다. 거절·취소·미지원 시 자동으로 재시도하지 마십시오.
     3. 'commit_new_knowledge'는 파일을 저장하고 비동기 인덱싱 작업을 등록합니다. 외부에서 직접 수정한 파일을
        즉시 반영해야 할 때만 'run_database_indexing'을 호출하고, 대상 파일 경로만 전달하십시오.
     4. 사용자가 파일, 이미지, 링크의 내용을 Inbox에 저장해 달라고 명시하면 실제 원문을 읽은 뒤 Markdown으로 구조화하고
@@ -319,13 +321,17 @@ def stage_learning_knowledge_candidates(
 
 
 @mcp.tool(name="review_learning_knowledge_candidate")
-def review_learning_knowledge_candidate(
-    candidate_id: str, approved: bool, note: Optional[str] = None,
-) -> str:
-    """사용자의 개별 선택에 따라 pending 후보 하나를 승인하거나 거절합니다."""
-    return cast(str, review_wiki_learning_knowledge_candidate(
-        candidate_id=candidate_id, approved=approved, note=note,
-    ))
+async def review_learning_knowledge_candidate(
+    candidate_id: str, approved: Annotated[bool, Field(strict=True)], note: Optional[str] = None, *, ctx: Context,
+) -> str | InputRequiredResult:
+    """사용자의 개별 선택을 확인 폼으로 받아 대기 중인 후보 하나를 승인하거나 거절합니다."""
+    question = await mcp_work_pool.run(review_question, candidate_id, approved, note)
+    decision = await confirm(ctx, question)
+    if isinstance(decision, InputRequiredResult):
+        return decision
+    return await mcp_work_pool.run(
+        review_wiki_learning_knowledge_candidate, candidate_id=candidate_id, approved=approved, note=note,
+    )
 
 
 @mcp.tool(name="commit_learning_knowledge_candidate")
@@ -372,33 +378,33 @@ def submit_search_feedback(
     ))
 
 @mcp.tool(name="commit_new_knowledge")
-def commit_new_knowledge(
-    title: str, 
-    description: str, 
-    tags: List[str], 
-    content: str, 
-    topic_name: Optional[str] = None, 
+async def commit_new_knowledge(
+    title: str,
+    description: str,
+    tags: List[str],
+    content: str,
+    topic_name: Optional[str] = None,
     topic_update_text: Optional[str] = None,
     visibility: Optional[str] = "private",
     client_request_id: Optional[str] = None,
-) -> str:
+    *, ctx: Context,
+) -> str | InputRequiredResult:
     """
-    지식을 개인 QA 저널(qa/)에 기록합니다. 재시도할 때는 같은 client_request_id를 사용합니다.
+    사용자 확인 폼을 거쳐 지식을 개인 QA 저널(qa/)에 기록합니다. 재시도할 때는 같은 client_request_id를 사용합니다.
     저널은 항상 비공개입니다. 공개할 토픽 문구를 사용자가 확인한 경우에만 visibility=public을 선택합니다.
     선택적으로 기존 공통 개념 토픽(topics/) 문서에 누적 합성한 뒤
     실제로 작성한 마크다운 파일만 비동기 인덱싱 큐에 등록합니다.
     """
-    return cast(
-        str,
-        commit_wiki_knowledge(
-            title=title,
-            description=description,
-            tags=tags,
-            content=content,
-            topic_name=topic_name,
-            topic_update_text=topic_update_text,
-            visibility=visibility, client_request_id=client_request_id,
-        )
+    scope = visibility or "private"
+    decision = await confirm(ctx, save_question(
+        title, description, tags, content, topic_name, topic_update_text, scope,
+    ))
+    if isinstance(decision, InputRequiredResult):
+        return decision
+    return await mcp_work_pool.run(
+        commit_wiki_knowledge, title=title, description=description, tags=tags, content=content,
+        topic_name=topic_name, topic_update_text=topic_update_text, visibility=scope,
+        client_request_id=client_request_id if client_request_id is not None else decision.request_id,
     )
 
 @mcp.tool(name="run_database_indexing")
@@ -412,8 +418,8 @@ def run_database_indexing(file_paths: List[str]) -> str:
     """
     return run_wiki_indexing(file_paths=file_paths)
 
-# FastMCP의 내부 Starlette Streamable HTTP App 획득
-mcp_http_app = mcp.streamable_http_app()
+# Re-authenticate every MCP round. No cross-request transport or worker holds a user's context.
+mcp_http_app = mcp.streamable_http_app(host="0.0.0.0", stateless_http=True)
 
 # Streamable HTTP App에 순수 ASGI 미들웨어를 감싸서 최종 app 생성
 mcp_app = MCPAuthMiddleware(mcp_http_app)

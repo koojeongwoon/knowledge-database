@@ -427,6 +427,17 @@ class LearningSessionRepository:
             """, (session_id, owner_id))
             return [_row(cur, value) for value in cur.fetchall()]
 
+    def pending_candidate(self, owner_id: str, candidate_id: str) -> Dict[str, Any]:
+        # Staged content is immutable. Review changes only status and the approval note.
+        with self.db_manager.cursor() as cur:
+            cur.execute("""
+                SELECT candidate_type, left(title, 180) AS title, left(description, 300) AS description,
+                       content_hash, left(topic_name, 121) AS topic_name, left(content, 241) AS preview
+                FROM knowledge_learning_knowledge_candidates
+                WHERE candidate_id = %s AND owner_id = %s AND status = 'pending'
+            """, (candidate_id, owner_id))
+            return _row(cur, cur.fetchone()) or {}
+
     def review_knowledge_candidate(
         self, owner_id: str, candidate_id: str, approved: bool, note: Optional[str],
     ) -> Dict[str, Any]:

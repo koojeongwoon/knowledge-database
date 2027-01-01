@@ -3,9 +3,9 @@ name = "knowledge-base"
 version = "0.1.0"
 description = "Obsidian + Agent based LLM-Wiki Knowledge Base"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    # MCP 1.30 closes both ends during DELETE. Recheck test_mcp_sse_shutdown before upgrading.
+    # Keep DELETE / SSE cleanup covered by test_mcp_sse_shutdown.
     "anyio==4.15.1",
     "prometheus-client>=0.21.0,<1",
     "psycopg[binary]>=3.1.18",
@@ -13,7 +13,7 @@ dependencies = [
     "pgvector>=0.2.5",
     "pyyaml>=6.0.1",
     "python-dotenv>=1.0.1",
-    "mcp>=1.0.0,<2.0.0",
+    "mcp==2.4.1",
     "fastapi>=0.110.0",
     "httpx>=0.27.0",
     "uvicorn>=0.28.0",
